@@ -9,7 +9,7 @@
   },
   "package": {
     "productName": "ระบบใบกำกับสินค้า",
-    "version": "1.0.272"
+    "version": "1.0.273"
   },
   "tauri": {
     "allowlist": {

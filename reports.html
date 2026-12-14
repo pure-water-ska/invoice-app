@@ -95,6 +95,7 @@
       <li class="nav-item"><button class="nav-link" onclick="switchTab('customer',this)"><i class="bi bi-people me-1"></i>รายลูกค้า</button></li>
       <li class="nav-item"><button class="nav-link" onclick="switchTab('shipping',this)"><i class="bi bi-truck me-1"></i>รายการจัดส่ง</button></li>
       <li class="nav-item"><button class="nav-link" onclick="switchTab('payment',this)"><i class="bi bi-cash-coin me-1"></i>รายการชำระ</button></li>
+      <li class="nav-item"><button class="nav-link" onclick="switchTab('bank',this)"><i class="bi bi-bank me-1"></i>บัญชีรับเงิน</button></li>
       <li class="nav-item"><button class="nav-link" onclick="switchTab('brand',this)"><i class="bi bi-tags me-1"></i>รายยี่ห้อ</button></li>
       <li class="nav-item"><button class="nav-link" onclick="switchTab('paybehavior',this)"><i class="bi bi-star-half me-1"></i>รายงานการชำระเงิน</button></li>
     </ul>
@@ -133,7 +134,7 @@
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
-<script src="utils.js?v=1.0.272"></script><script src="db.js?v=1.0.272"></script><script src="auth.js?v=1.0.272"></script><script src="nav.js?v=1.0.272"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.273"></script><script src="db.js?v=1.0.273"></script><script src="auth.js?v=1.0.273"></script><script src="nav.js?v=1.0.273"></script><script src="bedate.js"></script>
 <script>
 Auth.require();
 DB.init();
@@ -269,7 +270,10 @@ function renderTab() {
   const { filtered, pagesByNum, paymentsInRange, customers } = reportData;
   const area = document.getElementById('reportArea');
   reportGroups = {};
-  if (!filtered.length && currentTab !== 'payment') {
+  // 'payment' and 'bank' are built from PAYMENTS, not invoices, so an empty invoice
+  // list must not blank them: money can arrive in a period against invoices raised
+  // earlier, which is exactly the case a bank report is for.
+  if (!filtered.length && currentTab !== 'payment' && currentTab !== 'bank') {
     area.innerHTML = '<div class="text-center text-muted py-4">ไม่มีข้อมูลในช่วงเวลาที่เลือก</div>';
     return;
   }
@@ -278,6 +282,7 @@ function renderTab() {
   else if (currentTab==='customer')    renderByCustomer(filtered, customers, area);
   else if (currentTab==='shipping')    renderByShipping(filtered, customers, area);
   else if (currentTab==='payment')     renderByPayment(paymentsInRange, customers, area);
+  else if (currentTab==='bank')        renderByBankAccount(paymentsInRange, customers, area);
   else if (currentTab==='brand')       renderByBrand(filtered, pagesByNum, customers, area);
   else if (currentTab==='paybehavior') renderByPayBehavior(customers, area);
 }
@@ -297,8 +302,14 @@ function groupInvoices(filtered, keyFn) {
 
 function tableHtml(headers, rows, footerRow) {
   const ths = headers.map(h=>`<th class="${h.cls||''}">${h.label}</th>`).join('');
+  // Every drillable row used to lose its LAST cell: the filter here dropped index
+  // length-1 whenever _drill was set. But _drill is assigned as a PROPERTY (r._drill = k),
+  // never pushed as an element, so it never occupied a slot — the filter could only ever
+  // delete a real column. Measured in the browser on รายเดือน: 6 headers, 5 cells, and
+  // the %ชำระ column blank in every report that supports drill-down (month, year,
+  // customer, shipping, payment, brand, paybehavior). Fixed v1.0.273.
   const trs = rows.map(r=>`<tr class="${r._drill?'drill-row':''}" ${r._drill?`onclick="drillDown('${r._drill}')" title="คลิกเพื่อดูรายละเอียด"`:''}>${
-    r.filter((_,i)=>i!==r.length-1 || !r._drill).map((c,i)=>`<td class="${headers[i]?.cls||''}">${c}</td>`).join('')
+    r.map((c,i)=>`<td class="${headers[i]?.cls||''}">${c}</td>`).join('')
   }</tr>`).join('');
   const tfr = footerRow?`<tfoot><tr>${footerRow.map((c,i)=>`<td class="${headers[i]?.cls||''}">${c}</td>`).join('')}</tr></tfoot>`:'';
   return `<div class="table-responsive">
@@ -455,6 +466,102 @@ function renderByPayment(paymentsInRange, customers, area) {
   });
   area.innerHTML=`<div class="text-muted small mb-2">รายงานรายวิธีชำระเงิน — ${entries.length} ประเภท</div>`+
     tableHtml(headers,rows,['รวม',sc,fmt(grand),'']);
+}
+
+// ── 5b. รายบัญชีรับเงิน ───────────────────────────────────────────────────────
+// Money actually received in the period, grouped by the account it landed in.
+//
+// Built on paymentsInRange, which already excludes cancelled payments, pending cheques
+// and non-cash settlements (write-offs, carry-forwards) — so this is cash in hand, not
+// invoices raised.
+//
+// Cash and cheques carry no account, so they are reported as one "เงินสด / ไม่ผ่านบัญชี"
+// row rather than dropped. Without it the total would silently disagree with the ยอดชำระ
+// summary above, which is the kind of discrepancy that surfaces months later during a
+// reconciliation.
+//
+// The account NUMBER is not stored on the payment — only accountName and destBank — so
+// it is looked up from wt_transfer_accounts for display. An account renamed after its
+// payments were recorded therefore groups under the name as it was at the time, and is
+// marked (ไม่พบในรายการบัญชี) instead of showing a blank.
+function renderByBankAccount(paymentsInRange, customers, area) {
+  if (!paymentsInRange.length) {
+    area.innerHTML = '<div class="text-center text-muted py-4">ไม่มีรายการชำระในช่วงเวลาที่เลือก</div>';
+    return;
+  }
+
+  let accounts = [];
+  try { accounts = DB.getTransferAccounts() || []; } catch (e) {}
+  // Keyed by name + bank, NOT by name. One name legitimately holds several accounts at
+  // different banks — live data has "บัณฑิต" at ออมสิน, กสิกรไทย and ไทยพาณิชย์, with
+  // payments against all three. Keying by name alone silently resolved every one of them
+  // to whichever happened to be last in the list.
+  const acctKey = (name, bank) => (name || '') + '\u0000' + (bank || '');
+  const acctByKey = {};
+  accounts.forEach(a => { if (a && a.name) acctByKey[acctKey(a.name, a.bank)] = a; });
+
+  const NO_ACCT = '\u0000no-account';   // cannot collide with a real account name
+  const map = {};
+  paymentsInRange.forEach(p => {
+    const name = (p.accountName || '').trim();
+    const bank = (p.destBank || '').trim();
+    const k = name ? name + '\u0000' + bank : NO_ACCT;
+    if (!map[k]) map[k] = { name, bank, count: 0, amount: 0, payments: [] };
+    map[k].count++;
+    map[k].amount += parseFloat(p.amount) || 0;
+    map[k].payments.push(p);
+  });
+
+  const entries = Object.entries(map).sort((a, b) => b[1].amount - a[1].amount);
+  const grand = entries.reduce((s, [, g]) => s + g.amount, 0);
+
+  const headers = [
+    { label: 'บัญชีรับเงิน' }, { label: 'ธนาคาร' },
+    { label: 'จำนวนครั้ง', cls: 'num' }, { label: 'ยอดรวม (บาท)', cls: 'num' }, { label: '%ของทั้งหมด', cls: 'num' },
+  ];
+
+  let sc = 0;
+  const rows = entries.map(([k, g], i) => {
+    sc += g.count;
+    const pct = grand > 0 ? Math.round(g.amount / grand * 100) : 0;
+    const isNone = (k === NO_ACCT);
+
+    // Drill keys go into an inline onclick="drillDown('…')". Account names are entered by
+    // the user and may contain a quote, so the key is an INDEX, never the name itself.
+    const dk = 'bank' + i;
+    const label = isNone ? 'เงินสด / ไม่ผ่านบัญชี'
+                         : g.name + (g.bank ? ' · ' + Utils.getBankName(g.bank) : '');
+    reportGroups[dk] = { label, payments: g.payments };
+
+    let nameCell;
+    if (isNone) {
+      nameCell = '<span class="text-muted">เงินสด / ไม่ผ่านบัญชี</span>';
+    } else {
+      const acct = acctByKey[acctKey(g.name, g.bank)];
+      // Three distinct cases, which an earlier version collapsed into two and so
+      // reported every account as missing: live data has an accountNo of '' on ALL
+      // configured accounts, and "no number recorded" is not "not in the list".
+      // Only flag as missing when there is a list to be missing from.
+      let sub = '';
+      if (acct && acct.accountNo)  sub = `<div class="small text-muted">${esc(acct.accountNo)}</div>`;
+      else if (!acct && accounts.length) sub = '<div class="small text-muted">(ไม่พบในรายการบัญชี)</div>';
+      nameCell = esc(g.name) + sub;
+    }
+
+    const r = [
+      nameCell,
+      isNone ? '<span class="text-muted">—</span>' : esc(Utils.getBankName(g.bank) || '-'),
+      g.count, fmt(g.amount), pctBadge(pct),
+    ];
+    r._drill = dk;
+    return r;
+  });
+
+  const nAcct = entries.filter(([k]) => k !== NO_ACCT).length;
+  area.innerHTML =
+    `<div class="text-muted small mb-2">รายงานรายบัญชีรับเงิน — ${nAcct} บัญชี` +
+    (map[NO_ACCT] ? ' (และเงินสด/ไม่ผ่านบัญชี)' : '') + '</div>' +
+    tableHtml(headers, rows, ['รวม', '', sc, fmt(grand), '']);
 }
 
 // ── 6. รายยี่ห้อ ──────────────────────────────────────────────────────────────
@@ -835,6 +942,13 @@ function doPrint() {
 
 // ── Util ──────────────────────────────────────────────────────────────────────
 function fmt(n) { return Utils.formatNumber(n); }
+
+// Same shape as payments.html's. Account names and bank labels reach these tables from
+// user input, and every row here is built by string concatenation into innerHTML.
+function esc(s) {
+  return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
 function pctBadge(pct) {
   const cls = pct>=100?'bg-success':pct>=50?'bg-warning text-dark':'bg-danger';
   return `<span class="badge ${cls}">${pct}%</span>`;
