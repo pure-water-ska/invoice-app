@@ -56,13 +56,36 @@ function counter() {
   const body = [grab('_wstatsToday'), grab('_loadWstats'), grab('countWrite')].join(',');
   const writes = [];
   const DB = {
-    _getArray: () => null,
+    _getObj: (k, def) => def,
     setLocalOnly: (k, v) => writes.push(k),
     _set: (k) => { throw new Error('countWrite must never call DB._set — that pushes to Firestore (' + k + ')'); },
   };
   const o = new Function('DB', 'setTimeout', 'return {_wstats:null,_wstatsDirty:false,' + body + '};')(
     DB, (fn) => { fn(); return 1; });
   return { o, writes };
+}
+
+section('the DB methods it calls actually exist');
+{
+  // The stub below used to define _getArray — a method DB does not have. The suite
+  // therefore validated the counter against an invented API while, in the real app,
+  // the call threw into a catch: _wstats started empty on every page load, each page
+  // overwrote the day's total with only its own writes, and ตรวจการเขียน always said
+  // there was no data. A harness that invents the API proves nothing.
+  const db = read('db.js');
+  // (?<![A-Za-z]) or "IDB.get(" matches too — "IDB." ends with "DB." — which reported
+  // get/set/_cache as missing DB methods on the first run.
+  // codeOf: prose like "the value lives in DB._cache (loaded by …)" matches the call
+  // shape too, and reported _cache — a property, not a method — as missing.
+  const used = [...new Set([...codeOf(read('sync.js')).matchAll(/(?<![A-Za-z])DB\.(_?[A-Za-z][A-Za-z0-9_]*)\s*\(/g)].map(m => m[1]))];
+  const defined = n => new RegExp('^\\s{2}' + n + '\\s*\\(', 'm').test(db) ||
+                       new RegExp('^\\s{2}' + n + ':\\s*(function|\\()', 'm').test(db);
+  const missing = used.filter(n => !defined(n));
+  t('every DB.* method sync.js calls is defined in db.js', missing.length === 0, missing);
+  for (const n of ['_get', '_getObj', 'setLocalOnly']) t('db.js defines ' + n, defined(n));
+  t('_getArray is NOT one of them', !defined('_getArray'));
+  t('the counter reads with _getObj', /DB\._getObj\('wt_write_stats', null\)/.test(read('sync.js')));
+  t('…and so does the report', /DB\._getObj\('wt_write_stats', null\)/.test(read('settings.js')));
 }
 
 section('it counts OPS, not commits');

@@ -9,6 +9,7 @@ const DB = {
     INVOICES:    'wt_invoices',
     PAYMENTS:    'wt_payments',
     ACTIVITY:    'wt_activity',
+    NOTIFICATIONS: 'wt_notifications',
     LOGINS:      'wt_logins',
     COUNTER:     'wt_inv_counter',
     SETTINGS:    'wt_settings',
@@ -1742,6 +1743,44 @@ const DB = {
   },
 
   // ─── ACTIVITY LOG ────────────────────────────────────────────────────────────
+  // ── Notifications from OTHER devices (v1.0.274) ───────────────────────────
+  // Sync._activityToast used to show a toast and keep nothing, so a notification you
+  // did not happen to be looking at was gone for good — and those toasts only started
+  // appearing at all in v1.0.272, when the window.Utils guard that had always been
+  // false was fixed.
+  //
+  // This stores ONLY remote changes. This device's own actions are already in
+  // wt_activity, and the แจ้งเตือน tab merges the two at render time rather than
+  // writing a second copy, so the two lists cannot drift apart.
+  //
+  // Device-local and in Sync.NO_SYNC: it is a log of what arrived HERE, it grows with
+  // every change on every device, and Firestore writes are the resource currently
+  // running out. Kept 90 days.
+  NOTIF_KEEP_DAYS: 90,
+
+  getNotifications() { return this._get(this.K.NOTIFICATIONS); },
+
+  logNotification(entry) {
+    try {
+      const log = this.getNotifications();
+      log.unshift({
+        id: Utils.uuid(),
+        at: new Date().toISOString(),
+        type:   entry.type   || '',      // which data type changed
+        action: entry.action || 'edit',  // add | edit | del
+        name:   entry.name   || '',      // the record, as the toast named it
+        by:     entry.by     || '',      // the device it came from
+      });
+      const cutoff = new Date(Date.now() - this.NOTIF_KEEP_DAYS * 86400000).toISOString();
+      let keep = log.filter(n => n.at >= cutoff);
+      // A hard ceiling as well as the age window: a bulk sync can deliver hundreds at
+      // once, and 90 days of that would be a large file on a device that only reads it
+      // occasionally.
+      if (keep.length > 5000) keep = keep.slice(0, 5000);
+      this.setLocalOnly(this.K.NOTIFICATIONS, keep);
+    } catch (e) { /* a notification log must never break a sync */ }
+  },
+
   getActivity() { return this._get(this.K.ACTIVITY); },
   logActivity(userId, username, action, details) {
     const log = this.getActivity();

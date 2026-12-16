@@ -23,6 +23,7 @@
   <ul class="nav nav-tabs mb-3" id="historyTabs">
     <li class="nav-item"><a class="nav-link active" href="#" onclick="switchTab('activity',this)"><i class="bi bi-list-ul me-1"></i>ประวัติการทำรายการ</a></li>
     <li class="nav-item"><a class="nav-link" href="#" onclick="switchTab('login',this)"><i class="bi bi-box-arrow-in-right me-1"></i>ประวัติการ Login</a></li>
+    <li class="nav-item"><a class="nav-link" href="#" onclick="switchTab('notif',this)"><i class="bi bi-bell me-1"></i>แจ้งเตือน</a></li>
   </ul>
 
   <!-- Filters -->
@@ -111,11 +112,37 @@
       </div>
     </div>
   </div>
+
+  <!-- Notifications: remote changes merged with this device's own actions -->
+  <div id="tabNotif" style="display:none">
+    <div class="card">
+      <div class="card-header bg-white d-flex justify-content-between align-items-center py-2 flex-wrap gap-2">
+        <span class="fw-semibold">แจ้งเตือน</span>
+        <div class="btn-group btn-group-sm" role="group">
+          <button type="button" class="btn btn-primary"          id="nfAll"    onclick="setNotifScope('all',this)">ทั้งหมด</button>
+          <button type="button" class="btn btn-outline-secondary" id="nfRemote" onclick="setNotifScope('remote',this)">อุปกรณ์อื่น</button>
+          <button type="button" class="btn btn-outline-secondary" id="nfLocal"  onclick="setNotifScope('local',this)">เครื่องนี้</button>
+        </div>
+        <span class="badge bg-secondary" id="notifCount">0 รายการ</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-hover table-sm mb-0">
+          <thead><tr>
+            <th>#</th><th>วันที่/เวลา</th><th>ที่มา</th><th>รายการ</th>
+          </tr></thead>
+          <tbody id="notifTable"><tr><td colspan="4" class="text-center text-muted py-4">ยังไม่มีการแจ้งเตือน</td></tr></tbody>
+        </table>
+      </div>
+      <div class="card-footer bg-white small text-muted py-2">
+        เก็บย้อนหลัง 90 วัน · เป็นข้อมูลเฉพาะเครื่องนี้ ไม่ได้ซิงค์ขึ้น server
+      </div>
+    </div>
+  </div>
 </div>
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
-<script src="utils.js?v=1.0.273"></script><script src="db.js?v=1.0.273"></script><script src="auth.js?v=1.0.273"></script><script src="nav.js?v=1.0.273"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.274"></script><script src="db.js?v=1.0.274"></script><script src="auth.js?v=1.0.274"></script><script src="nav.js?v=1.0.274"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.require();
 DB.init();
@@ -185,6 +212,7 @@ function switchTab(tab, el) {
   el.classList.add('active');
   document.getElementById('tabActivity').style.display = tab === 'activity' ? '' : 'none';
   document.getElementById('tabLogin').style.display = tab === 'login' ? '' : 'none';
+  document.getElementById('tabNotif').style.display = tab === 'notif' ? '' : 'none';
   // Show/hide tab-specific filters
   document.getElementById('activityFilterExt').classList.toggle('d-none', tab !== 'activity');
   document.getElementById('loginFilterExt').classList.toggle('d-none', tab !== 'login');
@@ -192,7 +220,11 @@ function switchTab(tab, el) {
   return false;
 }
 
-function renderCurrent() { currentTab === 'activity' ? renderActivity() : renderLogin(); }
+function renderCurrent() {
+  if (currentTab === 'notif') renderNotifications();
+  else if (currentTab === 'login') renderLogin();
+  else renderActivity();
+}
 
 function clearFilters() {
   ['filterUser','searchText','filterAction','filterSuccess'].forEach(id => {
@@ -229,6 +261,106 @@ function applyFilters(list, f, textFn) {
     if (f.to && d > new Date(f.to + 'T23:59:59')) return false;
     return true;
   });
+}
+
+// ── แจ้งเตือน (v1.0.274) ──────────────────────────────────────────────────────
+// One timeline from TWO sources, merged at render time rather than stored twice:
+//   • wt_notifications — changes that arrived from other devices. Until v1.0.272 these
+//     were not even shown (the window.Utils guard was always false); until now they were
+//     shown as a toast and kept nowhere, so one you missed was gone.
+//   • wt_activity      — what THIS device did, which already has its own tab.
+// Storing the local half again would mean two copies that can drift; merging cannot.
+let _notifScope = 'all';
+
+function setNotifScope(scope, btn) {
+  _notifScope = scope;
+  ['nfAll','nfRemote','nfLocal'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) { b.classList.remove('btn-primary'); b.classList.add('btn-outline-secondary'); }
+  });
+  btn.classList.remove('btn-outline-secondary');
+  btn.classList.add('btn-primary');
+  renderNotifications();
+}
+
+// Labels come from Sync's own maps when it is loaded (nav.js loads it on every page),
+// so the history reads exactly as the toast did and the two cannot drift apart. The
+// literals below are only a fallback for a page where sync never came up.
+const _NOTIF_FALLBACK = {
+  customers:'ลูกค้า', customers_v2:'ลูกค้า', users_cfg:'ผู้ใช้', products:'สินค้า',
+  pricing:'ราคา', price_history:'ประวัติราคา', versions:'ฉลากขวด', invoices:'ใบกำกับ',
+  payments:'การชำระเงิน', returns:'คืนสินค้า',
+};
+function _notifType(k) {
+  try {
+    const m = (window.Sync && Sync._ACTIVITY_TYPE) ? Sync._ACTIVITY_TYPE[k] : null;
+    if (m && m.label) return m.label;
+  } catch (e) {}
+  // A space before an unknown key, or it reads "แก้ไขcap_receipts".
+  return _NOTIF_FALLBACK[k] || (k ? ' ' + k : '');
+}
+function _notifVerb(a) {
+  try {
+    const m = (window.Sync && Sync._ACTIVITY_ACTION) ? Sync._ACTIVITY_ACTION[a] : null;
+    if (m && m.verb) return m.verb;
+  } catch (e) {}
+  return ({ add:'เพิ่ม', edit:'แก้ไข', del:'ลบ' })[a] || 'แก้ไข';
+}
+
+function renderNotifications() {
+  const f = getFilters();
+  const esc = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;')
+                    .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+  // Remote half.
+  // Shaped to what applyFilters already expects (timestamp / username) rather than
+  // changing a helper the other two tabs rely on. Remote rows carry no username, so
+  // choosing a user in the filter narrows to that person's own actions and hides
+  // device notifications — which is the sensible reading of "show me what X did".
+  const remote = (DB.getNotifications() || []).map(n => ({
+    timestamp: n.at,
+    remote: true,
+    by: n.by || 'อุปกรณ์อื่น',
+    text: _notifVerb(n.action) + _notifType(n.type) + (n.name ? ': ' + n.name : ''),
+  }));
+
+  // Local half — the same records the ประวัติการทำรายการ tab shows, and under the same
+  // rule: a non-admin sees only their own actions there, so they must not see everyone
+  // else's here. Remote notifications are device-level and already broadcast to all.
+  let acts = DB.getActivity() || [];
+  if (!Auth.isAdmin()) acts = acts.filter(l => l.userId === session.userId);
+  const local = acts.map(a => ({
+    timestamp: a.timestamp,
+    username: a.username,
+    remote: false,
+    by: 'เครื่องนี้',
+    text: a.action + (a.details && a.details.invoiceNumber ? ' ' + a.details.invoiceNumber : '')
+          + (a.username ? ' · ' + a.username : ''),
+  }));
+
+  let list = (_notifScope === 'remote' ? remote : _notifScope === 'local' ? local : remote.concat(local))
+    .filter(x => x.timestamp)
+    .sort((a, b) => (a.timestamp < b.timestamp ? 1 : a.timestamp > b.timestamp ? -1 : 0));
+
+  // Reuse the page's date range and free-text box so the tab behaves like its siblings.
+  list = applyFilters(list, f, item => item.text + ' ' + item.by);
+
+  document.getElementById('notifCount').textContent = list.length + ' รายการ';
+  const shown = f.limit > 0 ? list.slice(0, f.limit) : list;
+  const tbody = document.getElementById('notifTable');
+  if (!shown.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="text-center text-muted py-4">ยังไม่มีการแจ้งเตือน</td></tr>';
+    return;
+  }
+  tbody.innerHTML = shown.map((x, i) => `
+    <tr>
+      <td class="text-muted">${i + 1}</td>
+      <td>${Utils.formatDateTimeTH(x.timestamp)}</td>
+      <td>${x.remote
+            ? `<span class="badge bg-primary-subtle text-primary-emphasis">${esc(x.by)}</span>`
+            : '<span class="badge bg-secondary-subtle text-secondary-emphasis">เครื่องนี้</span>'}</td>
+      <td>${esc(x.text)}</td>
+    </tr>`).join('');
 }
 
 function renderActivity() {

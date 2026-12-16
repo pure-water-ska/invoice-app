@@ -96,6 +96,10 @@ var Sync = {
     // syncing it would make every measurement cause another write — circular, and
     // capable of burning a daily quota by itself.
     'wt_write_stats',
+    // The notification log records what arrived on THIS device. Syncing it would both
+    // defeat its purpose and write once per change per device, on an account where
+    // Firestore writes are already the resource running out.
+    'wt_notifications',
   ]),
 
   // ── Firestore write counter (v1.0.270) ──────────────────────────────────────
@@ -122,7 +126,13 @@ var Sync = {
   _loadWstats() {
     if (this._wstats) return this._wstats;
     let v = null;
-    try { v = (typeof DB !== 'undefined') ? DB._getArray('wt_write_stats') : null; } catch (e) {}
+    // _getObj, not _get: the stats are an OBJECT keyed by day, and _get coerces a
+    // missing or unparsable value to []. An earlier version called DB._getArray, which
+    // does not exist on DB at all — it threw into the catch below, so _wstats started
+    // EMPTY on every page load and each page overwrote the day's running total with
+    // only its own writes. The counter shipped in v1.0.270 has therefore never
+    // accumulated, and ตรวจการเขียน always reported "ยังไม่มีข้อมูล".
+    try { v = (typeof DB !== 'undefined') ? DB._getObj('wt_write_stats', null) : null; } catch (e) {}
     this._wstats = (v && !Array.isArray(v)) ? v : {};
     return this._wstats;
   },
@@ -3227,6 +3237,13 @@ var Sync = {
     invoices:   { label: 'ใบกำกับ',        icon: 'bi-receipt' },
     payments:   { label: 'การชำระเงิน',    icon: 'bi-cash-coin' },
     returns:    { label: 'คืนสินค้า',      icon: 'bi-arrow-return-left' },
+    // Without these the toast read "แก้ไขcap_receipts" — no space, raw key — and the
+    // แจ้งเตือน history recorded the same wording. Seen live on 16 Dec 2026.
+    cap_colors:        { label: 'สีฝา',          icon: 'bi-palette' },
+    cap_receipts:      { label: 'รับฝาเข้า',      icon: 'bi-box-arrow-in-down' },
+    cap_deductions:    { label: 'ตัดฝาออก',       icon: 'bi-box-arrow-up' },
+    settings:          { label: 'ตั้งค่า',        icon: 'bi-gear' },
+    transfer_accounts: { label: 'บัญชีรับเงิน',   icon: 'bi-bank' },
   },
   _ACTIVITY_ACTION: {
     add:  { verb: 'เพิ่ม',  color: '#37c871', icon: 'bi-plus-circle' },
@@ -3278,6 +3295,14 @@ var Sync = {
       // undefined (same gotcha as window.DB/IDB/Auth/APP_VERSION). This guard was
       // always false, so cross-device activity toasts never appeared at all.
       if (typeof Utils !== 'undefined' && Utils.showToast) Utils.showToast(msg, toastType);
+
+      // Keep it as well as show it. A toast that is not seen is lost otherwise, and a
+      // bulk sync can deliver a dozen at once — stacked, they cover each other.
+      // Recorded even when the toast itself could not be shown, which is the case that
+      // matters most: no UI, no trace, until now.
+      if (typeof DB !== 'undefined' && DB.logNotification) {
+        DB.logNotification({ type: typeKey, action, name, by: byName });
+      }
     } catch (e) { console.warn('[Sync] activity toast failed:', e.message); }
   },
   _esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c])); },

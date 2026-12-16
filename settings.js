@@ -2078,7 +2078,9 @@ function runWriteStatsCheck() {
   L.push('');
 
   let all = null;
-  try { all = (typeof DB !== 'undefined') ? DB._getArray('wt_write_stats') : null; } catch (e) {}
+  // See Sync._loadWstats: DB._getArray does not exist, so this always threw into the
+  // catch and the report always claimed there was no data.
+  try { all = (typeof DB !== 'undefined') ? DB._getObj('wt_write_stats', null) : null; } catch (e) {}
   if (!all || Array.isArray(all) || !Object.keys(all).length) {
     L.push('ยังไม่มีข้อมูล — การนับเริ่มที่ v1.0.270');
     L.push('ใช้งานตามปกติ 1 วันแล้วกดปุ่มนี้อีกครั้ง จะเห็นว่าโควต้าหมดไปกับอะไร');
