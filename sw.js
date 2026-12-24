@@ -21,8 +21,6 @@ const APP_SHELL = [
   './auth.js',
   './bedate.js',
   './idb.js',
-  './drive-store.js',
-  './drive-db-sync.js',
   './style.css',
   './manifest.json',
   // Vendor assets (self-hosted — avoids Edge Tracking Prevention blocking jsdelivr.net)

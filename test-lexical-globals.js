@@ -123,7 +123,7 @@ section('the five historical sites are fixed, in the correct form');
   t('the desktop close overlay tests Utils bare',
     /\(typeof Utils !== 'undefined' && Utils\.blockingProgress\)/.test(utils));
   t('the dynamic-script cache-bust tests APP_VERSION bare',
-    (nav.match(/typeof APP_VERSION !== 'undefined' && APP_VERSION\.version/g) || []).length === 2,
+    (nav.match(/typeof APP_VERSION !== 'undefined' && APP_VERSION\.version/g) || []).length === 1,
     (nav.match(/typeof APP_VERSION !== 'undefined' && APP_VERSION\.version/g) || []).length);
   t('both settings sites test APP_VERSION bare',
     (settings.match(/typeof APP_VERSION !== 'undefined' \? APP_VERSION\.version/g) || []).length === 2);
@@ -144,7 +144,7 @@ section('the cache-bust this re-enables actually has something to protect');
   const sw = read('sw.js'), bump = read('scripts/bump-version.js');
   const networkOnly = n => new RegExp("endsWith\\('/" + n + "'\\)").test(sw);
   const versionedInHtml = n => new RegExp(n.replace('.', '\\.') + "'", 'g').test(bump);
-  const dynamic = ['local-folder-sync.js', 'drive-store.js', 'drive-db-sync.js'];
+  const dynamic = ['local-folder-sync.js'];
   const exposed = dynamic.filter(n => !networkOnly(n) && !versionedInHtml(n));
   t('at least one dynamically loaded script relies on the ?v= bust', exposed.length >= 1, exposed);
   t('…so re-enabling it is not cosmetic', true);

@@ -105,7 +105,7 @@ section('nothing else about the deploy changed');
   const build = jobBody('build');
   // Regression guards: these are what actually make the web deploy work.
   t('the Firebase password is still injected', /FIREBASE_TEAM_PASSWORD/.test(build));
-  t('the Drive client id is still injected', /GOOGLE_CLIENT_ID/.test(build));
+  t('Google Drive client id is no longer injected (Drive retired)', !/GOOGLE_CLIENT_ID/.test(build));
   t('the service-worker cache version is still stamped',
     /const CACHE_VERSION/.test(build) && /BUILD_TS/.test(build));
   t('the whole site is still what gets uploaded', /path: '\.'/.test(build));

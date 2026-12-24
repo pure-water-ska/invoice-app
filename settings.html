@@ -701,101 +701,6 @@
       </div>
     </div>
 
-    <!-- ── Google Drive ────────────────────────────────────────────────────── -->
-    <div id="driveCard" class="card mb-4" style="display:none">
-      <div class="card-header fw-semibold py-2" style="background:#1a73e8;color:#fff">
-        <i class="bi bi-cloud me-1"></i>Google Drive — จัดเก็บ PDF &amp; รูปภาพ
-      </div>
-      <div class="card-body">
-        <div class="row g-3 align-items-start">
-
-          <!-- สถานะ -->
-          <div class="col-md-4">
-            <div id="driveStatusBox" class="border rounded p-3 text-center">
-              <div id="driveStatusIcon" class="fs-1 mb-1">☁</div>
-              <div id="driveStatusText" class="fw-semibold mb-2">ยังไม่ได้เชื่อมต่อ</div>
-              <button id="driveSignInBtn" class="btn btn-primary btn-sm"
-                      onclick="driveSignIn()">
-                <i class="bi bi-google me-1"></i>เข้าสู่ระบบ Google
-              </button>
-              <button id="driveSignOutBtn" class="btn btn-outline-secondary btn-sm d-none"
-                      onclick="driveSignOut()">
-                <i class="bi bi-box-arrow-right me-1"></i>ออกจากระบบ
-              </button>
-            </div>
-          </div>
-
-          <!-- สถิติ -->
-          <div class="col-md-8">
-            <div id="driveStats" class="d-none">
-              <div class="row g-2 mb-3">
-                <div class="col-4">
-                  <div class="border rounded p-2 text-center">
-                    <div class="fs-4 fw-bold text-primary" id="driveFileCount">—</div>
-                    <div class="small text-muted">ไฟล์ทั้งหมด</div>
-                  </div>
-                </div>
-                <div class="col-4">
-                  <div class="border rounded p-2 text-center">
-                    <div class="fs-4 fw-bold text-success" id="driveCachedCount">—</div>
-                    <div class="small text-muted">cache (&lt;30 วัน)</div>
-                  </div>
-                </div>
-                <div class="col-4">
-                  <div class="border rounded p-2 text-center">
-                    <div class="fs-4 fw-bold text-warning" id="driveCacheSize">—</div>
-                    <div class="small text-muted">ขนาด cache</div>
-                  </div>
-                </div>
-              </div>
-              <div class="alert alert-info py-2 small mb-2">
-                <i class="bi bi-info-circle me-1"></i>
-                ไฟล์ &lt; 30 วัน: เปิดเร็ว (จาก cache ในเครื่อง) |
-                ไฟล์ &gt; 30 วัน: โหลดจาก Google Drive อัตโนมัติ
-              </div>
-              <div id="driveSyncStatus" class="alert d-none small py-2 mb-2"></div>
-              <div class="d-flex flex-wrap gap-2">
-                <button class="btn btn-outline-secondary btn-sm" onclick="refreshDriveStats()">
-                  <i class="bi bi-arrow-clockwise me-1"></i>รีเฟรชสถิติ
-                </button>
-                <button class="btn btn-success btn-sm" onclick="drivePushAll()" id="btnDrivePush">
-                  <i class="bi bi-cloud-upload me-1"></i>Push All → Drive
-                </button>
-                <button class="btn btn-primary btn-sm" onclick="drivePullAll()" id="btnDrivePull">
-                  <i class="bi bi-cloud-download me-1"></i>Pull All ← Drive
-                </button>
-              </div>
-            </div>
-            <div id="driveNoConfig" class="d-none">
-              <div class="alert alert-warning py-2 small mb-0">
-                <i class="bi bi-exclamation-triangle me-1"></i>
-                ยังไม่ได้ตั้งค่า Google Client ID<br>
-                สร้างไฟล์ <code>drive-config.js</code> จาก <code>drive-config.example.js</code>
-                แล้วใส่ Client ID จาก Google Cloud Console
-              </div>
-            </div>
-          </div>
-
-          <!-- รายการไฟล์ล่าสุด -->
-          <div class="col-12" id="driveFileListWrap" style="display:none">
-            <hr class="my-2">
-            <div class="fw-semibold small mb-2">
-              <i class="bi bi-folder me-1"></i>ไฟล์ล่าสุด (30 วัน)
-            </div>
-            <div class="table-responsive">
-              <table class="table table-sm table-hover mb-0" style="font-size:13px">
-                <thead class="table-light">
-                  <tr><th>ชื่อไฟล์</th><th>ใบกำกับ</th><th>วันที่</th><th>ขนาด</th><th>cache</th><th></th></tr>
-                </thead>
-                <tbody id="driveFileListBody"></tbody>
-              </table>
-            </div>
-          </div>
-
-        </div>
-      </div>
-    </div>
-
     <!-- ── Sync Status (เครื่อง ↔ Server) ──────────────────────────────────── -->
     <div class="card mb-4 admin-only">
       <div class="card-header bg-secondary text-white fw-semibold py-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
@@ -956,31 +861,19 @@
       </div>
       <div class="card-body">
         <p class="text-muted small mb-3">
-          ย้ายใบกำกับที่ <strong>ชำระครบหรือเกิน</strong> และมีอายุมากกว่า <strong>3 เดือน</strong>
-          ออกจาก localStorage → อัปโหลดไป Google Drive แล้วลบออกจากเครื่อง
-          เพื่อเพิ่มพื้นที่ว่าง
+          ส่งออกใบกำกับที่ <strong>ชำระครบหรือเกิน</strong> และมีอายุมากกว่า <strong>3 เดือน</strong>
+          เป็นไฟล์ <code>archive_invoices_YYYYMMDD.json</code> ลงเครื่องก่อน
+          แล้วจึงลบออกจากข้อมูลในเครื่องเพื่อเพิ่มพื้นที่ว่าง
         </p>
         <div id="archivePreview" class="alert alert-info d-none small py-2 mb-3"></div>
-        <div class="d-flex gap-2 flex-wrap mb-4">
+        <div class="d-flex gap-2 flex-wrap">
           <button class="btn btn-outline-secondary btn-sm" onclick="previewArchive()">
             <i class="bi bi-search me-1"></i>ดูตัวอย่างก่อน Archive
           </button>
           <button class="btn btn-warning btn-sm" id="btnRunArchive" disabled onclick="runArchive()">
-            <i class="bi bi-archive me-1"></i>Archive ตอนนี้
+            <i class="bi bi-download me-1"></i>ดาวน์โหลด JSON &amp; Archive ตอนนี้
           </button>
         </div>
-
-        <hr class="my-3">
-        <p class="fw-semibold mb-1"><i class="bi bi-images me-1"></i>ย้ายรูปภาพเก่าไป Google Drive</p>
-        <p class="text-muted small mb-3">
-          สแกนรายการชำระเงินทั้งหมด — รูปภาพที่ยังเป็น base64 (เก่า) จะถูก
-          อัปโหลดไป Drive แล้วแทนที่ด้วย link เพื่อเพิ่มพื้นที่ว่างทันที
-          ต้องเชื่อมต่อ Google Drive ก่อน
-        </p>
-        <div id="imgMigrateStatus" class="alert d-none small py-2 mb-3"></div>
-        <button class="btn btn-outline-primary btn-sm" id="btnMigrateImgs" onclick="migratePaymentImages()">
-          <i class="bi bi-cloud-upload me-1"></i>ย้ายรูปภาพไป Drive
-        </button>
       </div>
     </div>
 
@@ -1118,10 +1011,8 @@
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
-<script src="utils.js?v=1.0.274"></script><script src="db.js?v=1.0.274"></script><script src="auth.js?v=1.0.274"></script><script src="nav.js?v=1.0.274"></script><script src="idb.js?v=1.0.274"></script><script src="image-store.js?v=1.0.163"></script>
-<script src="drive-config.js" onerror="window.GOOGLE_CLIENT_ID=''"></script>
-<script src="drive-store.js"></script>
-<script src="settings.js?v=1.0.274"></script>
+<script src="utils.js?v=1.0.275"></script><script src="db.js?v=1.0.275"></script><script src="auth.js?v=1.0.275"></script><script src="nav.js?v=1.0.275"></script><script src="idb.js?v=1.0.275"></script><script src="image-store.js?v=1.0.163"></script>
+<script src="settings.js?v=1.0.275"></script>
 <script>Nav.render('settings');</script>
 </body>
 </html>

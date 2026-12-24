@@ -28,8 +28,9 @@ const L    = html.split('\n');
 
 const TABS = ['general', 'backup', 'sync', 'repair', 'check', 'danger'];
 // v1.0.255 added the collided-number scan and v1.0.257 the image-recovery card to
-// ซ่อมข้อมูล: repair 5 -> 7, total 23 -> 25.
-const EXPECTED = { general: 3, backup: 7, sync: 4, repair: 7, check: 3, danger: 1 };
+// ซ่อมข้อมูล: repair 5 -> 7, total 23 -> 25. Phase 1 retired the Google Drive card
+// from ซิงค์: sync 4 -> 3, total 25 -> 24.
+const EXPECTED = { general: 3, backup: 7, sync: 3, repair: 7, check: 3, danger: 1 };
 
 // ── walk the panes with a div-depth counter; a card is a depth-1 pane child ──
 const panes = {};
@@ -62,10 +63,10 @@ section('all six tabs exist, each with the cards it was given');
     total += n;
     t('tab "' + id + '" holds ' + EXPECTED[id] + ' cards', n === EXPECTED[id], n);
   });
-  t('all 25 cards are accounted for, none orphaned', total === 25, total);
+  t('all 24 cards are accounted for, none orphaned', total === 24, total);
   // A card left outside every pane would render above the tabs and be uncounted.
   const allCards = (html.match(/<div [^>]*class="card mb-4/g) || []).length;
-  t('…and settings.html contains no card outside a pane', allCards === 25, allCards);
+  t('…and settings.html contains no card outside a pane', allCards === 24, allCards);
 }
 
 section('exactly one tab opens by default, and it is the first');
@@ -84,7 +85,7 @@ section('every permission gate survived the move');
   const adminCards = (html.match(/<div class="card mb-4 admin-only/g) || []).length;
   // v1.0.257 added the admin-only image-recovery card: 17 -> 18.
   t('18 admin-only cards still carry the class', adminCards === 18, adminCards);
-  ['backupCard', 'custPriceRestoreCard', 'importCard', 'invLookupCard', 'staleBalCard', 'driveCard', 'dupNumCard']
+  ['backupCard', 'custPriceRestoreCard', 'importCard', 'invLookupCard', 'staleBalCard', 'dupNumCard']
     .forEach(id => {
       const line = L.find(l => l.includes('id="' + id + '"') && /class="card/.test(l));
       t(id + ' is still hidden until its gate runs',

@@ -342,55 +342,6 @@
   }, 200);
 })();
 
-// ── Load Google Drive store on every page (only if drive-config.js exists) ───
-// Some pages (pdf-import, settings) also include drive-store.js statically; both
-// drive-config.js (window assignment) and drive-store.js (guarded) are safe to
-// load twice. Loading here makes DriveStore + GOOGLE_CLIENT_ID available on
-// dashboard etc. so the post-login connection modal can show/connect Drive.
-// NOTE: skipped in the Tauri desktop app — Google OAuth rejects tauri:// origins.
-(function loadDriveStoreGlobal() {
-  if (window.IS_TAURI) return;   // Drive not available in Tauri desktop app
-  function loadScript(src, cb, errCb) {
-    const s = document.createElement('script');
-    // Cache-bust local scripts with the app version so a stale service-worker
-    // cache can't serve an old copy of sync.js/connection-status.js/etc. after
-    // an update (the SW matches by exact URL, so the ?v query misses the cache).
-    try {
-      // bare APP_VERSION — utils.js declares `const APP_VERSION`, so window.APP_VERSION
-      // is always undefined and v was always '', meaning NO dynamically loaded script
-      // ever got a ?v= query. On the web that was masked (pages.yml bumps the SW cache
-      // name every deploy); on the desktop the committed cache name never changes, so
-      // Cache-First scripts loaded here — local-folder-sync.js, drive-*.js — could be
-      // served stale indefinitely. This is the guard that was supposed to prevent that.
-      const v = (typeof APP_VERSION !== 'undefined' && APP_VERSION.version) || '';
-      if (v && /^\.?\//.test(src) && /\.js$/.test(src) && src.indexOf('?') === -1) {
-        src = src + '?v=' + v;
-      }
-    } catch (e) {}
-    s.src = src;
-    s.onload  = cb  || function(){};
-    s.onerror = errCb || function(){};
-    document.head.appendChild(s);
-  }
-  loadScript('./drive-config.js', function() {
-    if (typeof GOOGLE_CLIENT_ID === 'undefined' || typeof GOOGLE_CLIENT_ID !== 'string' ||
-        !GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_ID.includes('.apps.')) return; // not configured
-
-    // Load drive-store.js (guarded — safe to double-load)
-    function afterDriveStore() {
-      // Load drive-db-sync.js (guarded — safe to double-load)
-      if (!window.DriveDbSync) loadScript('./drive-db-sync.js');
-    }
-
-    if (window.DriveStore) {
-      // Already loaded by a page's static <script> — just load db-sync
-      afterDriveStore();
-    } else {
-      loadScript('./drive-store.js', afterDriveStore); // sets window.DriveStore + auto-inits
-    }
-  }, function() { /* drive-config.js missing — Drive disabled, silent */ });
-})();
-
 // CDN fallback check — runs after all scripts load
 window.addEventListener('load', function() {
   if (typeof window.bootstrap !== 'undefined') return;
@@ -501,10 +452,6 @@ const Nav = {
                   if(event.shiftKey){Utils.confirm('อัปโหลดข้อมูลทั้งหมดจากเครื่องนี้ขึ้น Cloud ใช่หรือไม่?').then(function(ok){if(ok)Sync.pushAll().then(()=>{if(typeof render==='function')render();});});}
                   else{Sync.pull().then(()=>{if(typeof render==='function')render();});}">⏳ Sync</span>
         </li>
-        ${window.IS_TAURI ? '' : `<li class="nav-item me-1" id="driveBadgeItem" style="display:none">
-          <span id="driveBadge" class="badge bg-secondary ms-1 py-1 px-2" style="font-size:10px;cursor:pointer"
-                onclick="location.href='settings.html'" title="Google Drive — คลิกเพื่อตั้งค่า">☁ Drive</span>
-        </li>`}
         <li class="nav-item me-1" id="pwaInstallBtn" style="display:none">
           <button class="btn btn-sm btn-outline-light px-2 py-1" onclick="window._pwaInstall && _pwaInstall()" title="ติดตั้งแอปบนเครื่อง">
             <i class="bi bi-download me-1"></i>ติดตั้งแอป
@@ -638,26 +585,13 @@ function _showConnectionModal() {
   var rowBg = isDark ? '#0d1117' : '#f8f9fa';
 
   // ── Dynamic config checks ─────────────────────────────────────────────────
-  // Evaluated at call-time (not at modal-init) so firebase-config.js / drive-config.js
+  // Evaluated at call-time (not at modal-init) so firebase-config.js
   // have time to finish loading before we decide the service is "not configured".
   function isFbCfg() {
     return typeof FIREBASE_CONFIG !== 'undefined' &&
            FIREBASE_CONFIG.apiKey &&
            !FIREBASE_CONFIG.apiKey.startsWith('AIzaSy...');
   }
-  function isDrCfg() {
-    return typeof GOOGLE_CLIENT_ID !== 'undefined' &&
-           typeof GOOGLE_CLIENT_ID === 'string' &&
-           GOOGLE_CLIENT_ID.includes('.apps.');
-  }
-
-  // Google-branded button HTML
-  var gBtn =
-    '<button id="cm-dr-btn" style="display:flex;align-items:center;gap:6px;' +
-    'background:#fff;border:1px solid #dadce0;border-radius:6px;padding:5px 12px;' +
-    'font-size:12px;font-weight:600;color:#3c4043;cursor:pointer;flex-shrink:0;white-space:nowrap">' +
-    '<svg width="14" height="14" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.05 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.18 1.48-4.97 2.31-8.16 2.31-6.26 0-11.57-3.55-13.46-8.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>' +
-    'เข้าสู่ระบบ Google</button>';
 
   var overlay = document.createElement('div');
   overlay.id = 'connModal';
@@ -690,15 +624,6 @@ function _showConnectionModal() {
     '<div id="cm-fb-st" style="font-size:12px;color:#d97706;margin-top:2px">⏳ กำลังเชื่อมต่อ...</div></div>' +
     '<button id="cm-fb-btn" class="btn btn-sm btn-danger" ' +
     'style="display:none;flex-shrink:0;font-size:12px;padding:3px 10px;white-space:nowrap">ลองใหม่</button></div>' +
-
-    // Drive row
-    '<div style="display:flex;align-items:center;gap:.75rem;padding:.75rem 1rem;' +
-    'border:1px solid ' + brd + ';border-radius:10px;margin-bottom:.75rem;background:' + rowBg + '">' +
-    '<span style="font-size:1.4rem;width:2rem;text-align:center">📁</span>' +
-    '<div style="flex:1;min-width:0">' +
-    '<div style="font-weight:700;font-size:13px;color:' + txt + '">Google Drive</div>' +
-    '<div id="cm-dr-st" style="font-size:12px;color:#d97706;margin-top:2px">⏳ กำลังตรวจสอบ...</div></div>' +
-    gBtn + '</div>' +
 
     // PDF Folder row (only when File System API available)
     (canPickDir ?
@@ -754,11 +679,11 @@ function _showConnectionModal() {
   }
 
   // ── checkAllDone: uses dynamic checks every time ───────────────────────────
-  // fbResolved/drResolved/pdfResolved/backupResolved track each service's final state.
-  var fbResolved = false, drResolved = false;
+  // fbResolved/pdfResolved/backupResolved track each service's final state.
+  var fbResolved = false;
   var pdfResolved = !canPickDir, backupResolved = !canPickDir; // skip if API unavailable
   function checkAllDone() {
-    if (fbResolved && drResolved && pdfResolved && backupResolved) setTimeout(closeModal, 700);
+    if (fbResolved && pdfResolved && backupResolved) setTimeout(closeModal, 700);
   }
 
   // ── Inline IDB helper (reads/writes directory handles stored by settings.js) ─
@@ -849,27 +774,6 @@ function _showConnectionModal() {
     setTimeout(closeModal, 2200);
   });
 
-  // ── Drive connect button (visible immediately) ────────────────────────────
-  var drBtn = document.getElementById('cm-dr-btn');
-  function doDriveSignIn() {
-    drBtn.disabled = true;
-    setSt('dr', '⏳ กำลังเชื่อมต่อ...', '#d97706');
-    if (!window.DriveStore) {
-      setSt('dr', '✗ Drive ยังไม่พร้อม', '#dc2626');
-      drBtn.disabled = false; showOfflineBtn(); return;
-    }
-    DriveStore.signIn()
-      .then(function() {
-        setSt('dr', '✓ เชื่อมต่อแล้ว', '#16a34a');
-        hideBtn('dr'); drResolved = true; checkAllDone();
-      })
-      .catch(function() {
-        setSt('dr', '✗ เชื่อมต่อไม่ได้', '#dc2626');
-        drBtn.disabled = false; showOfflineBtn();
-      });
-  }
-  drBtn.addEventListener('click', doDriveSignIn);
-
   // ── Firebase polling ──────────────────────────────────────────────────────
   var fbTimerRef = { t: null };
   var fbPolls = 0;
@@ -902,29 +806,6 @@ function _showConnectionModal() {
     clearInterval(fbTimerRef.t); fbTimerRef.t = startFbPoll();
   });
   fbTimerRef.t = startFbPoll();
-
-  // ── Drive polling (detect background auto-reconnect) ──────────────────────
-  var drPolls = 0;
-  var drTimer = setInterval(function() {
-    drPolls++;
-    // Wait for drive-config.js to load (up to ~3s)
-    if (!isDrCfg()) {
-      if (drPolls <= 6) return;
-      clearInterval(drTimer);
-      setSt('dr', '— ไม่ได้ตั้งค่า', '#9ca3af');
-      hideBtn('dr'); drResolved = true; checkAllDone(); return;
-    }
-    if (window.DriveStore && DriveStore.ready) {
-      clearInterval(drTimer);
-      setSt('dr', '✓ เชื่อมต่อแล้ว', '#16a34a');
-      hideBtn('dr'); drResolved = true; checkAllDone();
-    } else if (drPolls >= 6) { // 3 seconds — show button, stop polling (user clicks)
-      clearInterval(drTimer);
-      setSt('dr', 'กดปุ่มเพื่อเข้าสู่ระบบ', '#6b7280');
-      showOfflineBtn();
-      // drResolved stays false — don't auto-close; wait for user action
-    }
-  }, 500);
 }
 
 

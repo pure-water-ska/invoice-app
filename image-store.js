@@ -29,6 +29,16 @@
     isRef(v) { return typeof v === 'string' && v.lastIndexOf(PREFIX, 0) === 0; },
     isInline(v) { return typeof v === 'string' && v.lastIndexOf('data:', 0) === 0; },
 
+    // Legacy Google Drive reference ("drv|<fileId>|<uploadedAt>"). Drive API wiring
+    // was removed in Phase 1; old records keep working as plain external links with
+    // zero OAuth/SDK dependency.
+    isLegacyDrive(v) { return typeof v === 'string' && v.lastIndexOf('drv|', 0) === 0; },
+    legacyDriveUrl(v) {
+      if (!this.isLegacyDrive(v)) return null;
+      const fileId = v.split('|')[1];
+      return fileId ? ('https://drive.google.com/file/d/' + encodeURIComponent(fileId) + '/view') : null;
+    },
+
     // Store a base64 data URL and return a "img:<id>" reference. Writes the local
     // IDB copy FIRST (durable, offline) then pushes to Firestore best-effort. If the
     // Firestore push fails (offline/quota) the local copy still exists and a later
@@ -60,6 +70,7 @@
 
     // Resolve a stored value to a base64 data URL for display. Accepts a ref
     // ("img:<id>"), an old inline data URL, or ''. Returns '' if not found.
+    // Reads `data` (current full image) or `thumb` (Phase 3 R2-backed records).
     async resolve(value) {
       if (!value) return '';
       if (this.isInline(value)) return value;                // legacy inline base64
@@ -76,16 +87,24 @@
         const col = _orgCol();
         if (col) {
           const doc = await col.doc(id).get();
-          if (doc.exists && doc.data() && doc.data().data) {
-            const b = doc.data().data;
-            try { if (typeof IDB !== 'undefined' && IDB.images) await IDB.images.set(id, b); } catch (e) {}
-            _memo(id, b);
-            return b;
+          const payload = doc.exists && doc.data() ? (doc.data().data || doc.data().thumb) : '';
+          if (payload) {
+            try { if (typeof IDB !== 'undefined' && IDB.images) await IDB.images.set(id, payload); } catch (e) {}
+            _memo(id, payload);
+            return payload;
           }
         }
       } catch (e) { console.warn('[Images] Firestore resolve failed', e.message); }
       return '';
     },
+
+    // ── R2-ready seam (Phase 1 prep for Cloudflare R2) ────────────────────────
+    // List/card thumbnails call resolveThumb(); full-view/download actions call
+    // resolveFull(). Today both delegate to Firestore/IDB resolve(); when Cloudflare
+    // R2 is enabled in Phase 3, only resolveFull() + store() need to change here
+    // without touching every calling page.
+    async resolveThumb(value) { return this.resolve(value); },
+    async resolveFull(value)  { return this.resolve(value); },
 
     // ── Recovery: push a local-only image up under its EXISTING id (v1.0.257) ──
     // store() writes IDB first and pushes to Firestore BEST-EFFORT (see its comment).

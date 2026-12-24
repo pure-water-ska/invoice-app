@@ -1034,85 +1034,6 @@ async function initZipSections() {
       }
     }
   }
-
-  // Google Drive card — show for admin always
-  if (isAdmin) {
-    document.getElementById('driveCard').style.display = '';
-    initDriveCard();
-  }
-}
-
-/* ─── Google Drive UI ────────────────────────────────────────────────────── */
-async function initDriveCard() {
-  const hasConfig = typeof GOOGLE_CLIENT_ID !== 'undefined' && GOOGLE_CLIENT_ID &&
-                    GOOGLE_CLIENT_ID.includes('.apps.googleusercontent.com');
-  if (!hasConfig) {
-    document.getElementById('driveNoConfig').classList.remove('d-none');
-    return;
-  }
-  document.getElementById('driveStats').classList.remove('d-none');
-  await refreshDriveStats();
-  // If was previously signed in, auto-reconnect silently
-  if (localStorage.getItem('wt_drive_signed_in') === '1' && window.DriveStore && !DriveStore.ready) {
-    updateDriveUI(false); // show sign-in button
-  } else {
-    updateDriveUI(window.DriveStore?.ready || false);
-  }
-}
-
-function updateDriveUI(isReady) {
-  document.getElementById('driveSignInBtn').classList.toggle('d-none', isReady);
-  document.getElementById('driveSignOutBtn').classList.toggle('d-none', !isReady);
-  document.getElementById('driveStatusIcon').textContent = isReady ? '✅' : '☁';
-  document.getElementById('driveStatusText').textContent = isReady ? 'เชื่อมต่อแล้ว' : 'ยังไม่ได้เชื่อมต่อ';
-  document.getElementById('driveStatusBox').className = `border rounded p-3 text-center ${isReady ? 'border-success bg-success bg-opacity-10' : ''}`;
-  if (isReady) {
-    document.getElementById('driveFileListWrap').style.display = '';
-    renderDriveFileList();
-  } else {
-    document.getElementById('driveFileListWrap').style.display = 'none';
-  }
-}
-
-async function refreshDriveStats() {
-  if (!window.DriveStore) return;
-  const s = await DriveStore.getStatus();
-  document.getElementById('driveFileCount').textContent   = s.fileCount;
-  document.getElementById('driveCachedCount').textContent = s.recentCount;
-  document.getElementById('driveCacheSize').textContent   = s.cacheMB + ' MB';
-}
-
-function renderDriveFileList() {
-  if (!window.DriveStore) return;
-  const meta = DriveStore.getAllMeta()
-    .sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt))
-    .slice(0, 50);
-  const tbody = document.getElementById('driveFileListBody');
-  if (!meta.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-3">ยังไม่มีไฟล์</td></tr>';
-    return;
-  }
-  tbody.innerHTML = meta.map(m => {
-    const isRecent = DriveStore._isRecent(m.uploadedAt);
-    const sizeTxt  = m.size ? (m.size > 1048576 ? (m.size/1048576).toFixed(1)+' MB' : Math.round(m.size/1024)+' KB') : '—';
-    return `<tr>
-      <td class="small"><i class="bi bi-file-earmark-pdf text-danger me-1"></i>${esc(m.filename)}</td>
-      <td class="small">${m.invoiceNumber ? `<code>${esc(m.invoiceNumber)}</code>` : '—'}</td>
-      <td class="small">${m.uploadedAt ? Utils.formatDateTH(m.uploadedAt) : '—'}</td>
-      <td class="small">${sizeTxt}</td>
-      <td class="text-center">${isRecent ? '<span class="badge bg-success" style="font-size:10px">●</span>' : '<span class="badge bg-secondary" style="font-size:10px">Drive</span>'}</td>
-      <td class="text-center">
-        <button class="btn btn-xs btn-outline-primary me-1" style="padding:1px 6px;font-size:11px"
-                onclick="driveOpenFile('${m.driveId}','${m.uploadedAt || ''}','${esc(m.mimeType || 'application/pdf')}')">
-          <i class="bi bi-eye"></i>
-        </button>
-        <button class="btn btn-xs btn-outline-danger" style="padding:1px 6px;font-size:11px"
-                onclick="driveDeleteFile('${m.driveId}','${esc(m.filename)}')">
-          <i class="bi bi-trash"></i>
-        </button>
-      </td>
-    </tr>`;
-  }).join('');
 }
 
 /* ─── Firestore Sync ─────────────────────────────────────────────────────── */
@@ -1142,7 +1063,7 @@ function renderFsStatus() {
       msg.classList.remove('d-none');
       msg.innerHTML = `<strong>Firebase ไม่ได้ตั้งค่า</strong><br>
         ตั้ง environment variables ใน GitHub Secrets แล้ว redeploy:<br>
-        <code>FIREBASE_TEAM_PASSWORD, GOOGLE_CLIENT_ID</code>`;
+        <code>FIREBASE_TEAM_PASSWORD</code>`;
     }
     return;
   }
@@ -1298,124 +1219,9 @@ async function fsSyncNow() {
   btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Sync Now';
 }
 
-async function drivePushAll() {
-  const btn = document.getElementById('btnDrivePush');
-  const el  = document.getElementById('driveSyncStatus');
-  if (!window.DriveStore?.ready || !window.DriveDbSync?._ready) {
-    el.className = 'alert alert-warning small py-2 mb-2';
-    el.classList.remove('d-none');
-    el.innerHTML = '<i class="bi bi-exclamation-triangle me-1"></i>กรุณาเชื่อมต่อ Google Drive ก่อน';
-    return;
-  }
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลัง Push...';
-  el.className = 'alert alert-info small py-2 mb-2';
-  el.classList.remove('d-none');
-  el.innerHTML = 'กำลังอัปโหลดข้อมูลทั้งหมดไป Drive...';
-  try {
-    await DriveDbSync.pushAll();
-    el.className = 'alert alert-success small py-2 mb-2';
-    el.innerHTML = '<i class="bi bi-check-circle me-1"></i>Push สำเร็จ — ข้อมูลทั้งหมดอัปโหลดไป Drive แล้ว';
-    await refreshDriveStats();
-  } catch (e) {
-    el.className = 'alert alert-danger small py-2 mb-2';
-    el.innerHTML = '<i class="bi bi-x-circle me-1"></i>Push ล้มเหลว: ' + esc(e.message);
-  }
-  btn.disabled = false;
-  btn.innerHTML = '<i class="bi bi-cloud-upload me-1"></i>Push All → Drive';
-}
-
-async function drivePullAll() {
-  const btn = document.getElementById('btnDrivePull');
-  const el  = document.getElementById('driveSyncStatus');
-  if (!window.DriveStore?.ready) {
-    el.className = 'alert alert-warning small py-2 mb-2';
-    el.classList.remove('d-none');
-    el.innerHTML = '<i class="bi bi-exclamation-triangle me-1"></i>กรุณาเชื่อมต่อ Google Drive ก่อน';
-    return;
-  }
-  if (!await Utils.confirm('Pull All จะดึงข้อมูลจาก Drive มาเขียนทับ localStorage ในเครื่องนี้\nยืนยันหรือไม่?')) return;
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลัง Pull...';
-  el.className = 'alert alert-info small py-2 mb-2';
-  el.classList.remove('d-none');
-  el.innerHTML = 'กำลังสแกน Drive folder และดาวน์โหลดข้อมูล...';
-  try {
-    // pullAllScan works even when local meta is empty (new computer)
-    const result = await DriveDbSync.pullAllScan();
-    el.className = 'alert alert-success small py-2 mb-2';
-    el.innerHTML = `<i class="bi bi-check-circle me-1"></i>Pull สำเร็จ — ดึงข้อมูล <strong>${result.restored} key</strong> จาก Drive` +
-      (result.failed ? ` (ล้มเหลว ${result.failed})` : '') +
-      ' — <strong>กรุณารีโหลดหน้าเพื่อให้ข้อมูลมีผล</strong>';
-    renderStorageBar();
-  } catch (e) {
-    el.className = 'alert alert-danger small py-2 mb-2';
-    el.innerHTML = '<i class="bi bi-x-circle me-1"></i>Pull ล้มเหลว: ' + esc(e.message);
-  }
-  btn.disabled = false;
-  btn.innerHTML = '<i class="bi bi-cloud-download me-1"></i>Pull All ← Drive';
-}
-
-async function driveSignIn() {
-  // Google OAuth rejects tauri:// origins — Drive is a web-only feature
-  if (window.IS_TAURI) {
-    Utils.showAlert('Google Drive ไม่รองรับในแอปเดสก์ท็อป (ใช้เว็บเบราว์เซอร์แทน)', 'info');
-    return;
-  }
-  const btn = document.getElementById('driveSignInBtn');
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังเชื่อมต่อ...';
-  try {
-    await DriveStore.signIn();
-    updateDriveUI(true);
-    await refreshDriveStats();
-    Utils.showAlert('เชื่อมต่อ Google Drive สำเร็จ ✅', 'success');
-  } catch (e) {
-    Utils.showAlert('เชื่อมต่อ Google Drive ไม่สำเร็จ: ' + e.message, 'danger');
-    btn.disabled = false;
-    btn.innerHTML = '<i class="bi bi-google me-1"></i>เข้าสู่ระบบ Google';
-  }
-}
-
-async function driveSignOut() {
-  if (window.IS_TAURI) return;
-  if (!await Utils.confirm('ออกจากระบบ Google Drive?\n(ไฟล์ที่อัปโหลดแล้วยังอยู่ใน Drive)')) return;
-  DriveStore.signOut();
-  updateDriveUI(false);
-}
-
-async function driveOpenFile(driveId, uploadedAt, mimeType) {
-  if (!DriveStore.ready) {
-    Utils.showAlert('กรุณาเข้าสู่ระบบ Google Drive ก่อน', 'warning'); return;
-  }
-  try {
-    const url = await DriveStore.getFileURL(driveId, uploadedAt || undefined);
-    const win = window.open('', '_blank');
-    if (mimeType === 'application/pdf') {
-      win.document.write(`<html><body style="margin:0"><iframe src="${url}" width="100%" height="100%" frameborder="0"></iframe></body></html>`);
-    } else {
-      win.document.write(`<html><body style="margin:0;display:flex;justify-content:center;background:#111"><img src="${url}" style="max-width:100%;max-height:100vh;object-fit:contain"></body></html>`);
-    }
-  } catch (e) {
-    Utils.showAlert('โหลดไฟล์ไม่สำเร็จ: ' + e.message, 'danger');
-  }
-}
-
 function esc(s) {
   return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;')
     .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-}
-
-async function driveDeleteFile(driveId, filename) {
-  if (!await Utils.confirm(`ลบไฟล์ "${filename}" ออกจาก Google Drive?\nไฟล์จะหายถาวร`)) return;
-  try {
-    await DriveStore.deleteFile(driveId);
-    await refreshDriveStats();
-    renderDriveFileList();
-    Utils.showAlert('ลบไฟล์สำเร็จ', 'info');
-  } catch (e) {
-    Utils.showAlert('ลบไม่สำเร็จ: ' + e.message, 'danger');
-  }
 }
 
 /* ─── Archive Old Invoices ──────────────────────────────────────────────── */
@@ -1444,99 +1250,19 @@ function previewArchive() {
     el.innerHTML = '<i class="bi bi-check-circle me-1 text-success"></i>ไม่มีใบกำกับที่ตรงเงื่อนไข (ยังไม่มีอะไรต้อง Archive)';
     btn.disabled = true;
   } else {
-    const driveReady = window.DriveStore?.ready;
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    const fn  = `archive_invoices_${now.getFullYear() + 543}${pad(now.getMonth() + 1)}${pad(now.getDate())}.json`;
     el.classList.add('alert-warning');
-    el.innerHTML = `<i class="bi bi-exclamation-triangle me-1"></i>พบ <strong>${count} ใบ</strong> ที่ชำระครบและอายุเกิน ${months} เดือน` +
-      (driveReady ? ` — จะอัปโหลดไป Google Drive ก่อนลบ` : ` — ⚠️ Google Drive ไม่ได้เชื่อมต่อ ข้อมูลจะถูกลบโดยไม่มีสำเนาบน Drive`);
+    el.innerHTML = `<i class="bi bi-download me-1"></i>พบ <strong>${count} ใบ</strong> ที่ชำระครบและอายุเกิน ${months} เดือน — ระบบจะดาวน์โหลดไฟล์ <code>${fn}</code> เก็บไว้ในเครื่องก่อนลบ`;
     btn.disabled = false;
   }
-}
-
-async function migratePaymentImages() {
-  const btn = document.getElementById('btnMigrateImgs');
-  const el  = document.getElementById('imgMigrateStatus');
-
-  if (!window.DriveStore?.ready) {
-    el.className = 'alert alert-warning small py-2 mb-3';
-    el.classList.remove('d-none');
-    el.innerHTML = '<i class="bi bi-exclamation-triangle me-1"></i>กรุณาเชื่อมต่อ Google Drive ก่อน';
-    return;
-  }
-
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังย้ายรูปภาพ...';
-  el.className = 'alert alert-info small py-2 mb-3';
-  el.classList.remove('d-none');
-  el.innerHTML = 'กำลังสแกนรายการชำระเงิน...';
-
-  const IMAGE_FIELDS = ['transferImage', 'chequeImage', 'signedImage'];
-  const payments = DB.getPayments();
-  let uploadCount = 0, errorCount = 0, processed = 0;
-
-  function b64ToBlob(b64) {
-    const [header, data] = b64.split(',');
-    const mime = (header.match(/:(.*?);/) || [])[1] || 'image/jpeg';
-    const bin  = atob(data);
-    const arr  = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    return new Blob([arr], { type: mime });
-  }
-
-  async function uploadOne(b64, filename) {
-    const blob   = b64ToBlob(b64);
-    const result = await DriveStore.upload(blob, filename, {});
-    return `drv|${result.driveId}|${result.uploadedAt}`;
-  }
-
-  for (const p of payments) {
-    let changed = false;
-    for (const field of IMAGE_FIELDS) {
-      const val = p[field];
-      if (typeof val === 'string' && val.startsWith('data:')) {
-        try {
-          const ext = val.startsWith('data:image/png') ? 'png' : 'jpg';
-          p[field] = await uploadOne(val, `pay_${p.id}_${field}.${ext}`);
-          uploadCount++; changed = true;
-        } catch { errorCount++; }
-      }
-    }
-    // imageHistory array
-    if (Array.isArray(p.imageHistory)) {
-      for (let i = 0; i < p.imageHistory.length; i++) {
-        const h = p.imageHistory[i];
-        if (h && typeof h.src === 'string' && h.src.startsWith('data:')) {
-          try {
-            const ext = h.src.startsWith('data:image/png') ? 'png' : 'jpg';
-            p.imageHistory[i] = { ...h, src: await uploadOne(h.src, `pay_${p.id}_hist_${i}.${ext}`) };
-            uploadCount++; changed = true;
-          } catch { errorCount++; }
-        }
-      }
-    }
-    if (changed) processed++;
-    // Update status message periodically
-    if (processed % 5 === 0) {
-      el.innerHTML = `สแกนแล้ว ${payments.indexOf(p) + 1}/${payments.length} รายการ — อัปโหลดแล้ว ${uploadCount} รูป`;
-    }
-  }
-
-  if (uploadCount > 0) DB.savePayments(payments);
-
-  el.className = `alert ${uploadCount > 0 ? 'alert-success' : 'alert-info'} small py-2 mb-3`;
-  el.innerHTML = uploadCount > 0
-    ? `<i class="bi bi-check-circle me-1"></i>ย้ายสำเร็จ <strong>${uploadCount} รูป</strong> จาก <strong>${processed} รายการ</strong>${errorCount ? ` (ล้มเหลว ${errorCount} รูป)` : ''}`
-    : `<i class="bi bi-info-circle me-1"></i>ไม่พบรูปภาพ base64 เก่า — ทุกรูปอยู่บน Drive แล้ว`;
-
-  btn.disabled = false;
-  btn.innerHTML = '<i class="bi bi-cloud-upload me-1"></i>ย้ายรูปภาพไป Drive';
-  renderStorageBar();
-  if (uploadCount > 0) Utils.showAlert(`ย้ายรูปภาพสำเร็จ ${uploadCount} รูป`, 'success');
 }
 
 async function runArchive() {
   const btn = document.getElementById('btnRunArchive');
   const el  = document.getElementById('archivePreview');
-  if (!await Utils.confirm('ยืนยันการ Archive ใบกำกับ?\nใบกำกับที่ชำระครบและอายุเกิน 3 เดือนจะถูกลบออกจากเครื่อง')) return;
+  if (!await Utils.confirm('ยืนยันการ Archive ใบกำกับ?\nระบบจะดาวน์โหลดไฟล์ .json เก็บไว้ในเครื่องก่อน แล้วจึงลบใบกำกับที่ชำระครบและอายุเกิน 3 เดือนออก')) return;
 
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลัง Archive...';
@@ -1545,8 +1271,8 @@ async function runArchive() {
     const result = await DB.archiveOldInvoices(3);
     el.classList.remove('alert-warning', 'alert-info', 'd-none');
     el.classList.add('alert-success');
-    el.innerHTML = `<i class="bi bi-check-circle me-1"></i>Archive สำเร็จ — ย้ายแล้ว <strong>${result.archived} ใบ</strong>, เหลือใน localStorage <strong>${result.remaining} ใบ</strong>` +
-      (result.driveId ? ` · <small class="text-muted">Drive: ${result.driveId}</small>` : '');
+    el.innerHTML = `<i class="bi bi-check-circle me-1"></i>Archive สำเร็จ — ส่งออกแล้ว <strong>${result.archived} ใบ</strong>, เหลือในเครื่อง <strong>${result.remaining} ใบ</strong>` +
+      (result.filename ? ` · <code>${esc(result.filename)}</code>` : '');
     Utils.showAlert(`Archive สำเร็จ ${result.archived} ใบ`, 'success');
     renderStorageBar();
     loadStats();
@@ -1558,7 +1284,7 @@ async function runArchive() {
   }
 
   btn.disabled = true;
-  btn.innerHTML = '<i class="bi bi-archive me-1"></i>Archive ตอนนี้';
+  btn.innerHTML = '<i class="bi bi-download me-1"></i>ดาวน์โหลด JSON &amp; Archive ตอนนี้';
 }
 
 /* ─── ZIP Export / Import ───────────────────────────────────────────────── */
@@ -1875,12 +1601,6 @@ async function clearAllData() {
   const cfg = DB.getSettings();
   const dataKeys = Object.values(DB.K).filter(k => k !== DB.K.SETTINGS && k !== DB.K.COUNTER);
 
-  // Cancel any queued Drive uploads so old data isn't re-uploaded after clear
-  if (window.DriveDbSync && DriveDbSync._queue) {
-    Object.keys(DriveDbSync._queue).forEach(k => clearTimeout(DriveDbSync._queue[k]));
-    DriveDbSync._queue = {};
-  }
-
   // Stop all Firestore real-time listeners — prevents them from pushing data back
   // after we clear Firestore (listeners would otherwise fire and "undo" the clear)
   if (window.Sync && Array.isArray(Sync._unsubscribers)) {
@@ -1929,9 +1649,6 @@ async function clearAllData() {
 
   // Clear all data keys from localStorage
   Object.values(DB.K).forEach(k => localStorage.removeItem(k));
-
-  // Clear Drive DB sync meta — prevents _restoreStaleKeys() from re-downloading deleted data
-  localStorage.removeItem('wt_drive_db_meta');
 
   DB.saveSettings(cfg);
   DB.init();

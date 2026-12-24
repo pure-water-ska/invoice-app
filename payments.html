@@ -737,7 +737,7 @@
 <script src="./vendor/html2canvas.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script src="utils.js?v=1.0.274"></script><script src="db.js?v=1.0.274"></script><script src="auth.js?v=1.0.274"></script><script src="nav.js?v=1.0.274"></script><script src="idb.js?v=1.0.274"></script><script src="image-store.js?v=1.0.162"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.275"></script><script src="db.js?v=1.0.275"></script><script src="auth.js?v=1.0.275"></script><script src="nav.js?v=1.0.275"></script><script src="idb.js?v=1.0.275"></script><script src="image-store.js?v=1.0.162"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.require();
 DB.init();
@@ -943,34 +943,19 @@ let _multiCurTab  = 'transfer';
 let _multiDestBank = '', _multiAcctName = '';
 let _fpMultiTransfer, _fpMultiCheque;
 
-// ── Drive image helpers ───────────────────────────────────────────────────────
-function _isDrv(s) { return typeof s === 'string' && s.startsWith('drv|'); }
-
-function _b64ToBlob(b64) {
-  const [header, data] = b64.split(',');
-  const mime = (header.match(/:(.*?);/) || [])[1] || 'image/jpeg';
-  const bytes = atob(data);
-  const arr = new Uint8Array(bytes.length);
-  for (let i = 0; i < bytes.length; i++) arr[i] = bytes.charCodeAt(i);
-  return new Blob([arr], { type: mime });
+// ── Image storage helpers (Firebase image-store + R2-ready seam) ──────────────
+// Legacy Google Drive references ("drv|<fileId>|<uploadedAt>") remain readable
+// as plain external links with zero Drive API/OAuth dependency.
+function _isDrv(s) {
+  return (window.Images && Images.isLegacyDrive) ? Images.isLegacyDrive(s) : (typeof s === 'string' && s.startsWith('drv|'));
 }
 
 async function _drvUpload(b64, filename) {
   if (!b64) return b64;
-  if (window.DriveStore?.ready) {
-    try {
-      const blob = _b64ToBlob(b64);
-      const meta = await DriveStore.upload(blob, filename, {});
-      return `drv|${meta.driveId}|${meta.uploadedAt}`;
-    } catch (e) {
-      console.warn('[_drvUpload]', e.message);
-      return b64;
-    }
-  }
-  // Drive not configured (e.g. desktop) → offload the base64 to the image-store so it
-  // stays OUT of the record and the in-memory cache (RAM). Returns an "img:<id>" ref.
+  // Offload base64 to image-store so it stays OUT of the record and in-memory cache.
+  // Returns an "img:<id>" ref (R2-ready via Images.store in Phase 3).
   if (window.Images && Images.isInline(b64)) {
-    try { return await Images.store(b64); }
+    try { return await Images.store(b64, { filename }); }
     catch (e) { console.warn('[_drvUpload→Images]', e.message); }
   }
   return b64;
@@ -980,7 +965,9 @@ function _imgTagHtml(field, cls, title) {
   if (!field) return '';
   const attr = title ? ` title="${title}"` : '';
   if (_isDrv(field)) {
-    return `<img src="" data-drv="${field}" class="${cls}"${attr} onclick="openLightboxSrc('${field}')">`;
+    const url = _drvViewUrl(field);
+    if (!url) return '';
+    return `<a href="${url}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-primary py-0 px-2 d-inline-flex align-items-center gap-1"${attr} style="font-size:12px"><i class="bi bi-box-arrow-up-right"></i>ดูรูปใน Google Drive</a>`;
   }
   if (window.Images && Images.isRef(field)) {
     return `<img src="" data-imgref="${field}" class="${cls}"${attr} onclick="openLightboxSrc('${field}')">`;
@@ -989,21 +976,13 @@ function _imgTagHtml(field, cls, title) {
 }
 
 function _loadDrvImages() {
-  // Drive-backed images (web with Drive configured)
-  if (window.DriveStore?.ready) {
-    document.querySelectorAll('[data-drv]').forEach(async img => {
-      const field = img.dataset.drv;
-      if (!field || img.src) return;
-      const [, driveId, uploadedAt] = field.split('|');
-      try { img.src = await DriveStore.getFileURL(driveId, uploadedAt); } catch {}
-    });
-  }
-  // image-store refs (desktop / offloaded) — resolve from IDB/Firestore on demand
+  // Resolve offloaded image-store thumbnails on demand (IDB → Firestore; Phase 3: thumb only)
   if (window.Images) {
+    const resolver = Images.resolveThumb ? Images.resolveThumb.bind(Images) : Images.resolve.bind(Images);
     document.querySelectorAll('[data-imgref]').forEach(async img => {
       const ref = img.dataset.imgref;
       if (!ref || img.getAttribute('src')) return;
-      try { const b = await Images.resolve(ref); if (b) img.src = b; } catch {}
+      try { const b = await resolver(ref); if (b) img.src = b; } catch {}
     });
   }
 }
@@ -1828,16 +1807,13 @@ function openLightboxSrc(src) {
   const lbImg = document.getElementById('lightboxImg');
   const lb    = document.getElementById('lightbox');
   if (_isDrv(src)) {
-    lbImg.src = '';
-    lb.style.display = 'flex';
-    const [, driveId, uploadedAt] = src.split('|');
-    DriveStore.getFileURL(driveId, uploadedAt)
-      .then(url => { lbImg.src = url; })
-      .catch(() => {});
+    const url = _drvViewUrl(src);
+    if (url) window.open(url, '_blank', 'noopener');
   } else if (window.Images && Images.isRef(src)) {
     lbImg.src = '';
     lb.style.display = 'flex';
-    Images.resolve(src).then(b => { if (b) lbImg.src = b; }).catch(() => {});
+    const resolver = Images.resolveFull ? Images.resolveFull.bind(Images) : Images.resolve.bind(Images);
+    resolver(src).then(b => { if (b) lbImg.src = b; }).catch(() => {});
   } else {
     const el = document.getElementById(src);
     lbImg.src = el ? (el.querySelector('img')?.src || '') : src;
@@ -2906,10 +2882,11 @@ function _printDateTimeFmt(dateStr) {
   return `${dd}/${mm}/${yy} ${hh}:${mi}`;
 }
 function _drvViewUrl(src) {
-  // src format: drv|FILE_ID|TIMESTAMP
+  // Legacy Google Drive ref format: drv|FILE_ID|TIMESTAMP (plain external URL, no API)
+  if (window.Images && Images.legacyDriveUrl) return Images.legacyDriveUrl(src);
   if (!src || !src.startsWith('drv|')) return null;
   const fileId = src.split('|')[1];
-  return fileId ? `https://drive.google.com/file/d/${fileId}/view` : null;
+  return fileId ? `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view` : null;
 }
 function _qrPlaceholder(url, label) {
   // Returns a placeholder div; _renderQrCodes() fills it with a real QR canvas after innerHTML is set

@@ -24,13 +24,9 @@ function skipFile(name) {
   if (name.endsWith('.md'))         return true;   // markdown docs
   if (name.endsWith('.lock'))       return true;   // git lock files
   // Firebase config is INCLUDED (Firestore sync works in Tauri).
-  // Drive config is EXCLUDED — Google OAuth rejects tauri:// origins,
-  // so Drive is a web-only feature. Without drive-config.js,
-  // GOOGLE_CLIENT_ID is '' → DriveStore.init() returns early → no GIS
-  // script is loaded → no Google OAuth popup can appear.
+  // Any local untracked drive-config.js is excluded (Google Drive wiring retired).
   if (name === 'firebase-config.example.js') return true;
   if (name === 'drive-config.js')            return true;
-  if (name === 'drive-config.example.js')    return true;
   // temp result txt files from session
   const tempFiles = ['gitpush_result.txt','gitresult.txt','gitresult2.txt',
                      'gitstatus.txt','gr3.txt','CONTINUATION_PROMPT.md',
@@ -79,14 +75,8 @@ if (fs.existsSync(iconsSrc)) {
   copyRecursive(iconsSrc, path.join(DIST, 'icons'));
 }
 
-// Write stub config files for excluded secrets so HTML <script src="..."> tags
-// don't receive an HTML 404/fallback page (which causes SyntaxError on '<').
-// onerror only fires for network failures, not parse errors, so we need real files.
-fs.writeFileSync(
-  path.join(DIST, 'drive-config.js'),
-  '// Google Drive OAuth is not available in the desktop app (tauri:// origin rejected by Google)\n' +
-  'window.GOOGLE_CLIENT_ID = "";\n'
-);
+// Write stub config file for excluded local dev override so HTML <script src="...">
+// doesn't receive an HTML 404/fallback page (which causes SyntaxError on '<').
 fs.writeFileSync(
   path.join(DIST, 'firebase-credentials.js'),
   '// firebase-credentials.js — local dev override (not present in desktop build)\n'

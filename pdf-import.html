@@ -136,9 +136,7 @@
 </div>
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
-<script src="utils.js?v=1.0.274"></script><script src="db.js?v=1.0.274"></script><script src="auth.js?v=1.0.274"></script><script src="nav.js?v=1.0.274"></script><script src="idb.js?v=1.0.274"></script>
-<script src="drive-config.js" onerror="window.GOOGLE_CLIENT_ID=''"></script>
-<script src="drive-store.js"></script>
+<script src="utils.js?v=1.0.275"></script><script src="db.js?v=1.0.275"></script><script src="auth.js?v=1.0.275"></script><script src="nav.js?v=1.0.275"></script><script src="idb.js?v=1.0.275"></script>
 <script>
 pdfjsLib.GlobalWorkerOptions.workerSrc =
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
@@ -784,24 +782,7 @@ async function savePdfForCard(ci, d) {
     }
   }
 
-  // ── 2. Google Drive — full PDF (if signed in) ─────────────────────────────
-  if (window.DriveStore?.ready) {
-    try {
-      const meta = await DriveStore.upload(blob, fn, {
-        invoiceNumber: d.invoiceNumber, customerId: d.customerId, type: 'pdf',
-      });
-      const invs = DB.getInvoices();
-      const inv  = invs.find(i => i.invoiceNumber === d.invoiceNumber);
-      if (inv) {
-        inv.driveFileId = meta.driveId; inv.driveFileName = fn;
-        inv.driveUploadAt = meta.uploadedAt;
-        DB._set('wt_invoices', invs);
-      }
-      return; // Drive stored — skip local folder
-    } catch(e) { console.warn('[Drive] upload failed:', e.message); }
-  }
-
-  // ── 3. Local folder backup (no auto-download) ─────────────────────────────
+  // ── 2. Local folder backup (no auto-download) ─────────────────────────────
   await savePdfToLocalFolder(blob, fn);
 }
 

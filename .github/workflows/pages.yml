@@ -58,22 +58,7 @@ jobs:
             echo "No FIREBASE_TEAM_PASSWORD secret — will use anonymous auth on GitHub Pages"
           fi
 
-      # 3. Inject drive-config.js from GitHub Secrets
-      #    ชื่อ secret ที่ต้องสร้าง: GOOGLE_CLIENT_ID
-      - name: Inject Drive config
-        env:
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-        run: |
-          if [ -n "$GOOGLE_CLIENT_ID" ]; then
-            cat > drive-config.js << JSEOF
-          window.GOOGLE_CLIENT_ID = "$GOOGLE_CLIENT_ID";
-          JSEOF
-            echo "Drive config injected from secrets"
-          else
-            echo "No GOOGLE_CLIENT_ID secret found and no drive-config.js in repo — Google Drive disabled"
-          fi
-
-      # 4. Update Service Worker cache version with build timestamp
+      # 3. Update Service Worker cache version with build timestamp
       #    → ทุก deploy ใหม่จะ bust cache เก่า, browser จะดาวน์โหลดไฟล์ใหม่ทั้งหมด
       #    NOTE: web deploy only. The desktop bundle ships whatever is committed, so its
       #    cache name never changes between releases — see the ?v= busting in
