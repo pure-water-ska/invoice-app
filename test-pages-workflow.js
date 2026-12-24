@@ -83,6 +83,8 @@ section('permissions are scoped to the job that needs them');
   t('the workflow grants nothing at the top level', /^permissions: \{\}$/m.test(wf));
   t('build may only read the repo',
     /permissions:\s*\n\s*contents: read/.test(build) && !/pages: write/.test(build));
+  t('build does not call configure-pages under contents:read-only permissions',
+    !/actions\/configure-pages/.test(build));
   t('deploy gets the Pages write', /pages: write/.test(deploy));
   t('…and the OIDC token deploy-pages needs', /id-token: write/.test(deploy));
   // checkout fails without contents: read, and top-level {} grants nothing.

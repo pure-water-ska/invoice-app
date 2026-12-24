@@ -69,10 +69,10 @@ jobs:
           sed -i "s/const CACHE_VERSION  = .*/const CACHE_VERSION  = '${BUILD_TS}';/" sw.js
           echo "Cache version: ${BUILD_TS}"
 
-      # 5. Package the site for Pages
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-
+      # 4. Upload static site artifact for the deploy job
+      #    (configure-pages is omitted on purpose: this is plain static HTML with
+      #    Pages already enabled, and configure-pages calls GET /pages which fails
+      #    with 403 under build's contents:read-only token.)
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
