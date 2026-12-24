@@ -29,8 +29,9 @@ const L    = html.split('\n');
 const TABS = ['general', 'backup', 'sync', 'repair', 'check', 'danger'];
 // v1.0.255 added the collided-number scan and v1.0.257 the image-recovery card to
 // ซ่อมข้อมูล: repair 5 -> 7, total 23 -> 25. Phase 1 retired the Google Drive card
-// from ซิงค์ (4 -> 3); Phase 3 added the admin-only Cloudflare R2 card (3 -> 4, total 25).
-const EXPECTED = { general: 3, backup: 7, sync: 4, repair: 7, check: 3, danger: 1 };
+// from ซิงค์ (4 -> 3); Phase 3 added the admin-only Cloudflare R2 card (3 -> 4);
+// Phase 4 added PC Auto-Mirror in สำรอง (7 -> 8) & R2 Migration in ซ่อมข้อมูล (7 -> 8), total 27.
+const EXPECTED = { general: 3, backup: 8, sync: 4, repair: 8, check: 3, danger: 1 };
 
 // ── walk the panes with a div-depth counter; a card is a depth-1 pane child ──
 const panes = {};
@@ -63,10 +64,10 @@ section('all six tabs exist, each with the cards it was given');
     total += n;
     t('tab "' + id + '" holds ' + EXPECTED[id] + ' cards', n === EXPECTED[id], n);
   });
-  t('all 25 cards are accounted for, none orphaned', total === 25, total);
+  t('all 27 cards are accounted for, none orphaned', total === 27, total);
   // A card left outside every pane would render above the tabs and be uncounted.
   const allCards = (html.match(/<div [^>]*class="card mb-4/g) || []).length;
-  t('…and settings.html contains no card outside a pane', allCards === 25, allCards);
+  t('…and settings.html contains no card outside a pane', allCards === 27, allCards);
 }
 
 section('exactly one tab opens by default, and it is the first');
@@ -83,9 +84,9 @@ section('every permission gate survived the move');
 {
   // If a gate were lost in the paste, a non-admin would suddenly see an admin tool.
   const adminCards = (html.match(/<div class="card mb-4 admin-only/g) || []).length;
-  // v1.0.257 added the admin-only image-recovery card (17 -> 18); Phase 3 added the
-  // admin-only Cloudflare R2 card in ซิงค์ (18 -> 19).
-  t('19 admin-only cards still carry the class', adminCards === 19, adminCards);
+  // v1.0.257 added image-recovery (17 -> 18); Phase 3 added R2 card (18 -> 19);
+  // Phase 4 added PC Auto-Mirror + R2 Migration cards (19 -> 21).
+  t('21 admin-only cards still carry the class', adminCards === 21, adminCards);
   ['backupCard', 'custPriceRestoreCard', 'importCard', 'invLookupCard', 'staleBalCard', 'dupNumCard']
     .forEach(id => {
       const line = L.find(l => l.includes('id="' + id + '"') && /class="card/.test(l));

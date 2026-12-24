@@ -186,7 +186,7 @@
 </div>
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
-<script src="utils.js?v=1.0.276"></script><script src="db.js?v=1.0.276"></script><script src="auth.js?v=1.0.276"></script><script src="nav.js?v=1.0.276"></script>
+<script src="utils.js?v=1.0.277"></script><script src="db.js?v=1.0.277"></script><script src="auth.js?v=1.0.277"></script><script src="nav.js?v=1.0.277"></script><script src="idb.js?v=1.0.277"></script><script src="image-store.js?v=1.0.277"></script><script src="pc-mirror.js?v=1.0.277"></script>
 <script>
 // Tauri: unregister stale service workers (old SW could serve pre-fix JS files)
 if (window.IS_TAURI && 'serviceWorker' in navigator) {
@@ -195,6 +195,9 @@ if (window.IS_TAURI && 'serviceWorker' in navigator) {
 const session = Auth.require();
 DB.init();
 Nav.render('dashboard');
+window.addEventListener('sync:ready', () => {
+  if (Auth.isAdmin() && window.PcMirror) PcMirror.maybeAutoSync();
+});
 
 // ── Setup reminder banner ─────────────────────────────────────────────────────
 // Check after a short delay so IDB + LocalFolderSync have time to initialize.

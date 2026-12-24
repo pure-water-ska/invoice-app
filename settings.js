@@ -23,10 +23,12 @@ window.addEventListener('DOMContentLoaded', () => {
     if (ob) ob.textContent = 'org: ' + R2.orgId();
     if (window.Sync && Sync.ready) refreshR2Stats();
   }
+  if (Auth.isAdmin() && window.PcMirror) renderPcMirrorCard();
   window.addEventListener('sync:error', renderFsStatus);
   window.addEventListener('sync:ready', () => {
     renderFsStatus();
     if (Auth.isAdmin() && window.R2) refreshR2Stats();
+    if (Auth.isAdmin() && window.PcMirror) refreshPcMirrorPending();
     loadCompanySettings();   // reload form fields after Firestore data arrives
     loadAutoBackup();        // reload auto-backup toggle
     loadAutoRestorePoint();  // reload auto restore point toggles
@@ -1284,6 +1286,329 @@ async function refreshR2Stats() {
   if (btn) btn.disabled = false;
 }
 
+/* ─── PC Auto-Mirror Card (Phase 4) ─────────────────────────────────────── */
+function renderPcMirrorCard() {
+  if (!window.PcMirror) return;
+  const cfg = PcMirror.getConfig();
+  const pathEl  = document.getElementById('pcMirrorPath');
+  const cntEl   = document.getElementById('pcMirrorCount');
+  const lastEl  = document.getElementById('pcMirrorLastAt');
+  const autoEl  = document.getElementById('pcMirrorAutoDaily');
+  if (pathEl) pathEl.textContent = cfg.folderPath || 'ยังไม่ได้เลือกโฟลเดอร์';
+  if (cntEl)  cntEl.textContent  = Utils.formatNumber(cfg.mirroredCount || 0) + ' ไฟล์';
+  if (lastEl) lastEl.textContent = cfg.lastSyncAt ? Utils.formatDateTimeTH(cfg.lastSyncAt) : 'ยังไม่เคยซิงค์';
+  if (autoEl) autoEl.checked     = !!cfg.autoDaily;
+}
+
+async function pickPcMirrorFolder() {
+  if (!window.PcMirror) return;
+  const st = document.getElementById('pcMirrorStatus');
+  try {
+    const cfg = await PcMirror.selectFolder();
+    if (!cfg) return;
+    renderPcMirrorCard();
+    if (st) {
+      st.className = 'alert alert-success small py-2 mb-3';
+      st.classList.remove('d-none');
+      st.textContent = 'เลือกโฟลเดอร์แล้ว: ' + cfg.folderPath;
+    }
+    refreshPcMirrorPending();
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    if (st) {
+      st.className = 'alert alert-danger small py-2 mb-3';
+      st.classList.remove('d-none');
+      st.textContent = 'เลือกโฟลเดอร์ไม่สำเร็จ: ' + (e.message || e);
+    }
+  }
+}
+
+function togglePcMirrorAuto(el) {
+  if (!window.PcMirror) return;
+  PcMirror.setAutoDaily(!!el.checked);
+}
+
+async function refreshPcMirrorPending() {
+  const penEl = document.getElementById('pcMirrorPending');
+  const btn   = document.getElementById('btnPcMirrorCheck');
+  if (!penEl || !window.PcMirror) return;
+  if (btn) btn.disabled = true;
+  try {
+    const r = await PcMirror.checkPending();
+    penEl.textContent = Utils.formatNumber(r.pending) + (r.hasMore ? '+ ไฟล์' : ' ไฟล์');
+    penEl.className = 'fs-5 fw-bold ' + (r.pending > 0 ? 'text-warning' : 'text-success');
+  } catch (e) {
+    penEl.textContent = '—';
+  }
+  if (btn) btn.disabled = false;
+}
+
+async function runPcMirrorNow() {
+  if (!window.PcMirror) return;
+  const btn   = document.getElementById('btnPcMirrorSync');
+  const st    = document.getElementById('pcMirrorStatus');
+  const pWrap = document.getElementById('pcMirrorProgressWrap');
+  const pBar  = document.getElementById('pcMirrorProgressBar');
+  const pTxt  = document.getElementById('pcMirrorProgressText');
+  const pPct  = document.getElementById('pcMirrorProgressPct');
+
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังซิงค์...'; }
+  if (st) st.classList.add('d-none');
+  if (pWrap) pWrap.classList.remove('d-none');
+
+  try {
+    const res = await PcMirror.runSync({
+      requestPerm: true,
+      onProgress({ done, total, current }) {
+        const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 100;
+        if (pBar) pBar.style.width = pct + '%';
+        if (pTxt) pTxt.textContent = `กำลังบันทึก: ${current}`;
+        if (pPct) pPct.textContent = `${done}/${total}`;
+      },
+    });
+    renderPcMirrorCard();
+    refreshPcMirrorPending();
+    if (st) {
+      st.className = 'alert alert-success small py-2 mb-3';
+      st.classList.remove('d-none');
+      st.innerHTML = `<i class="bi bi-check-circle me-1"></i>ซิงค์สำเร็จ — ดาวน์โหลด <strong>${res.downloaded} ไฟล์ใหม่</strong>` +
+        (res.backupFile ? ` + บันทึกข้อมูล <code>data/${esc(res.backupFile)}</code>` : '') + ' ลงเครื่องแล้ว';
+    }
+    Utils.showAlert(`PC Mirror สำเร็จ (${res.downloaded} ไฟล์ใหม่)`, 'success');
+  } catch (e) {
+    if (st) {
+      st.className = 'alert alert-danger small py-2 mb-3';
+      st.classList.remove('d-none');
+      st.textContent = 'PC Mirror ไม่สำเร็จ: ' + (e.message || e);
+    }
+  }
+  if (pWrap) pWrap.classList.add('d-none');
+  if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-download me-1"></i>ซิงค์ลงเครื่องตอนนี้'; }
+}
+
+/* ─── Resumable Firebase → Cloudflare R2 Migration (Phase 4) ────────────── */
+let _r2MigPlan = null; // { fsImages: [{id, data, kind}], fsPdfPages: [{invNum, image}], inlineItems: [...] }
+
+async function scanR2Migration() {
+  const btn = document.getElementById('btnR2MigScan');
+  const runBtn = document.getElementById('btnR2MigRun');
+  const sumEl = document.getElementById('r2MigSummary');
+  const stEl  = document.getElementById('r2MigStatus');
+  if (!window.Sync?.ready || !window.R2 || !window.Images) {
+    Utils.showAlert('กรุณารอให้ Firebase Sync เชื่อมต่อก่อนสแกน', 'warning');
+    return;
+  }
+
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังสแกน...'; }
+  if (stEl) stEl.classList.add('d-none');
+  if (sumEl) sumEl.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังสแกน Firestore <code>images/</code>, <code>pdf_pages/</code> และรูป inline...';
+
+  try {
+    const base = Sync._orgRef();
+    const [imgSnap, pdfSnap] = await Promise.all([
+      base.collection('images').get(),
+      base.collection('pdf_pages').get(),
+    ]);
+
+    const fsImages = [];
+    imgSnap.forEach(doc => {
+      const d = doc.data() || {};
+      if (d.data && !d.r2Key && Images.isInline(d.data)) {
+        fsImages.push({ id: doc.id, data: d.data, kind: d.kind || 'image' });
+      }
+    });
+
+    const fsPdfPages = [];
+    pdfSnap.forEach(doc => {
+      const d = doc.data() || {};
+      if (d.image && !d.r2PageId && Images.isInline(d.image)) {
+        fsPdfPages.push({ invNum: doc.id, image: d.image });
+      }
+    });
+
+    // Inline base64 photos still inside versions / returns / cap_receipts
+    const inlineItems = [];
+    (DB.getVersions() || []).forEach(v => {
+      if (v && Images.isInline(v.image)) inlineItems.push({ source: 'version', id: v.id, kind: 'label' });
+    });
+    (DB.getReturns() || []).forEach(r => {
+      if (r && Array.isArray(r.images)) {
+        r.images.forEach((src, idx) => {
+          if (Images.isInline(src)) inlineItems.push({ source: 'return', id: r.id, idx, kind: 'return', invoiceNumber: r.sourceInvoice || '' });
+        });
+      }
+    });
+    (DB.getCapReceipts() || []).forEach(c => {
+      if (c && Images.isInline(c.receiptImage)) inlineItems.push({ source: 'cap_receipt', id: c.id, kind: 'cap_receipt' });
+    });
+
+    _r2MigPlan = { fsImages, fsPdfPages, inlineItems };
+    const total = fsImages.length + fsPdfPages.length + inlineItems.length;
+
+    if (total === 0) {
+      sumEl.className = 'alert alert-success small py-2 mb-3';
+      sumEl.innerHTML = '<i class="bi bi-check-circle me-1"></i><strong>เรียบร้อย!</strong> ไม่พบรูปภาพหรือหน้า PDF เก่าที่ค้างใน Firestore — ทุกไฟล์อยู่บน Cloudflare R2 แล้ว';
+      if (runBtn) runBtn.disabled = true;
+    } else {
+      sumEl.className = 'alert alert-warning small py-2 mb-3';
+      sumEl.innerHTML =
+        `<i class="bi bi-info-circle me-1"></i>พบทั้งหมด <strong>${total} รายการ</strong> ที่รอย้ายขึ้น Cloudflare R2:<br>` +
+        `<span class="badge bg-light text-dark border mt-1 me-1">images/: ${fsImages.length}</span>` +
+        `<span class="badge bg-light text-dark border mt-1 me-1">pdf_pages/: ${fsPdfPages.length}</span>` +
+        `<span class="badge bg-light text-dark border mt-1">ฉลาก/คืน/ฝา (inline): ${inlineItems.length}</span>`;
+      if (runBtn) runBtn.disabled = false;
+    }
+  } catch (e) {
+    sumEl.className = 'alert alert-danger small py-2 mb-3';
+    sumEl.textContent = 'สแกนไม่สำเร็จ: ' + (e.message || e);
+  }
+  if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-search me-1"></i>สแกนรายการเก่า'; }
+}
+
+async function runR2MigrationBatch(batchSize = 20) {
+  if (!_r2MigPlan) { await scanR2Migration(); if (!_r2MigPlan) return; }
+  const totalAvail = _r2MigPlan.fsImages.length + _r2MigPlan.fsPdfPages.length + _r2MigPlan.inlineItems.length;
+  if (totalAvail === 0) return;
+
+  const target = Math.min(batchSize, totalAvail);
+  if (!await Utils.confirm(`ยืนยันย้าย ${target} รายการขึ้น Cloudflare R2?\n(ระบบจะอัปโหลดไฟล์เต็มไป R2 ก่อน แล้วจึงย่อเหลือภาพตัวอย่างใน Firestore และหยุดทันทีหากเกิด error)`)) return;
+
+  const runBtn = document.getElementById('btnR2MigRun');
+  const pWrap  = document.getElementById('r2MigProgressWrap');
+  const pBar   = document.getElementById('r2MigProgressBar');
+  const pTxt   = document.getElementById('r2MigProgressText');
+  const pCnt   = document.getElementById('r2MigProgressCount');
+  const stEl   = document.getElementById('r2MigStatus');
+
+  if (runBtn) { runBtn.disabled = true; runBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังย้าย...'; }
+  if (pWrap) pWrap.classList.remove('d-none');
+  if (stEl) stEl.classList.add('d-none');
+
+  const base = Sync._orgRef();
+  let migrated = 0;
+  let stopErr = null;
+
+  const updateProg = (label) => {
+    const pct = Math.round((migrated / target) * 100);
+    if (pBar) pBar.style.width = pct + '%';
+    if (pTxt) pTxt.textContent = label;
+    if (pCnt) pCnt.textContent = `${migrated} / ${target}`;
+  };
+
+  try {
+    // 1. Firestore images/{id} → R2 + shrink Firestore to { thumb, r2Key }
+    while (migrated < target && _r2MigPlan.fsImages.length > 0) {
+      const item = _r2MigPlan.fsImages[0];
+      updateProg(`ย้าย images/${item.id} → R2...`);
+      const r2Res = await R2.uploadDataUrl(item.id, item.data, { kind: item.kind, filename: `${item.id}.jpg` });
+      const thumb = await Images.makeThumbnail(item.data, 360, 0.72);
+      await base.collection('images').doc(item.id).set({
+        thumb,
+        r2Key: r2Res.r2Key,
+        kind: item.kind,
+        mime: r2Res.mime || 'image/jpeg',
+        size: r2Res.size || 0,
+        sha256: r2Res.sha256 || '',
+        _ts: Date.now(),
+        _by: Sync._deviceId || '',
+        _migratedToR2: true,
+      });
+      if (Sync.countWrite) Sync.countWrite('images:migrate-r2', 1);
+      _r2MigPlan.fsImages.shift();
+      migrated++;
+    }
+
+    // 2. Firestore pdf_pages/{invNum} → R2 + shrink Firestore image to thumbnail
+    while (migrated < target && _r2MigPlan.fsPdfPages.length > 0) {
+      const item = _r2MigPlan.fsPdfPages[0];
+      updateProg(`ย้าย pdf_pages/${item.invNum} → R2...`);
+      const safeNum = String(item.invNum).replace(/[^A-Za-z0-9._-]/g, '_');
+      const r2PageId = 'pdfpage_' + safeNum;
+      const r2Res = await R2.uploadDataUrl(r2PageId, item.image, {
+        kind: 'pdf_page',
+        invoiceNumber: item.invNum,
+        filename: `${safeNum}_page.jpg`,
+      });
+      const thumb = await Images.makeThumbnail(item.image, 480, 0.74);
+      await base.collection('pdf_pages').doc(item.invNum).set({
+        image: thumb,
+        r2PageId,
+        r2PageKey: r2Res.r2Key,
+        pageSize: r2Res.size || 0,
+        invoiceNumber: item.invNum,
+        _migratedToR2: true,
+      }, { merge: true });
+      if (Sync.countWrite) Sync.countWrite('pdf_pages:migrate-r2', 1);
+      _r2MigPlan.fsPdfPages.shift();
+      migrated++;
+    }
+
+    // 3. Inline base64 in versions / returns / cap_receipts
+    while (migrated < target && _r2MigPlan.inlineItems.length > 0) {
+      const item = _r2MigPlan.inlineItems[0];
+      updateProg(`ย้าย ${item.source} (${item.id}) → R2...`);
+      if (item.source === 'version') {
+        const v = (DB.getVersions() || []).find(x => x.id === item.id);
+        if (v && Images.isInline(v.image)) {
+          const ref = await Images.store(v.image, { kind: 'label', requireRemote: true, filename: `label_${v.id}.jpg` });
+          DB.updateVersion(v.id, { image: ref });
+        }
+      } else if (item.source === 'return') {
+        const r = (DB.getReturns() || []).find(x => x.id === item.id);
+        if (r && Array.isArray(r.images) && Images.isInline(r.images[item.idx])) {
+          const ref = await Images.store(r.images[item.idx], { kind: 'return', invoiceNumber: item.invoiceNumber, requireRemote: true, filename: `return_${r.id}_${item.idx + 1}.jpg` });
+          const nextImgs = [...r.images];
+          nextImgs[item.idx] = ref;
+          DB.updateReturn(r.id, { images: nextImgs });
+        }
+      } else if (item.source === 'cap_receipt') {
+        const arr = DB.getCapReceipts() || [];
+        const c = arr.find(x => x.id === item.id);
+        if (c && Images.isInline(c.receiptImage)) {
+          const ref = await Images.store(c.receiptImage, { kind: 'cap_receipt', requireRemote: true, filename: `cap_${c.id}.jpg` });
+          c.receiptImage = ref;
+          DB.saveCapReceipts(arr);
+        }
+      }
+      _r2MigPlan.inlineItems.shift();
+      migrated++;
+    }
+  } catch (e) {
+    stopErr = e;
+  }
+
+  const remaining = _r2MigPlan.fsImages.length + _r2MigPlan.fsPdfPages.length + _r2MigPlan.inlineItems.length;
+  const sumEl = document.getElementById('r2MigSummary');
+  if (sumEl) {
+    if (remaining === 0 && !stopErr) {
+      sumEl.className = 'alert alert-success small py-2 mb-3';
+      sumEl.innerHTML = '<i class="bi bi-check-circle me-1"></i><strong>ย้ายครบทั้งหมดแล้ว!</strong> แนะนำกด <strong>PC Mirror</strong> 1 ครั้งเพื่อดึงไฟล์ทั้งหมดลงคอมพิวเตอร์ด้วย';
+    } else {
+      sumEl.className = 'alert alert-warning small py-2 mb-3';
+      sumEl.innerHTML = `เหลือรอย้ายอีก <strong>${remaining} รายการ</strong> (images: ${_r2MigPlan.fsImages.length} · pdf_pages: ${_r2MigPlan.fsPdfPages.length} · inline: ${_r2MigPlan.inlineItems.length})`;
+    }
+  }
+
+  if (stEl) {
+    stEl.classList.remove('d-none');
+    if (stopErr) {
+      stEl.className = 'alert alert-danger small py-2 mb-3';
+      stEl.innerHTML = `<i class="bi bi-exclamation-triangle me-1"></i>ย้ายได้ <strong>${migrated} รายการ</strong> แล้วหยุดที่ error: ${esc(stopErr.message || stopErr)} — กดปุ่มเดิมเพื่อทำต่อได้`;
+    } else {
+      stEl.className = 'alert alert-success small py-2 mb-3';
+      stEl.innerHTML = `<i class="bi bi-check-circle me-1"></i>ย้ายชุดนี้สำเร็จ <strong>${migrated} รายการ</strong>${remaining > 0 ? ` — กดอีกครั้งเพื่อย้ายอีก ${Math.min(batchSize, remaining)} รายการ` : ''}`;
+    }
+  }
+
+  if (pWrap) pWrap.classList.add('d-none');
+  if (runBtn) {
+    runBtn.disabled = remaining === 0;
+    runBtn.innerHTML = '<i class="bi bi-cloud-upload me-1"></i>ย้ายขึ้น R2 (ครั้งละ 20 รายการ)';
+  }
+  refreshR2Stats();
+  if (migrated > 0) DB.logActivity(session.userId, session.username, 'ย้ายรูปเก่าขึ้น R2', { migrated, remaining });
+}
+
 async function testR2Connection() {
   const msgEl = document.getElementById('r2Msg');
   const btn   = document.getElementById('btnR2Test');
@@ -1303,6 +1628,7 @@ async function testR2Connection() {
   }
   if (btn) btn.disabled = false;
 }
+
 
 /* ─── Archive Old Invoices ──────────────────────────────────────────────── */
 function previewArchive() {
@@ -2197,6 +2523,7 @@ async function migrateImagesToStore() {
   }
   if (btn) btn.disabled = false;
 }
+
 
 /* ─── Health Check ──────────────────────────────────────────────────────── */
 async function runHealthCheck() {
