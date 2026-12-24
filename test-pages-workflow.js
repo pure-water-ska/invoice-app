@@ -111,8 +111,8 @@ section('nothing else about the deploy changed');
   t('the service-worker cache version is still stamped',
     /const CACHE_VERSION/.test(build) && /BUILD_TS/.test(build));
   t('the whole site is still what gets uploaded', /path: '\.'/.test(build));
-  t('it still runs on push to main and on demand',
-    /branches: \[main\]/.test(wf) && /workflow_dispatch/.test(wf));
+  t('auto-deploy on push to main is disabled (manual workflow_dispatch only)',
+    !/branches: \[main\]/.test(code) && /workflow_dispatch/.test(code));
   t('one deploy at a time', /group: "pages"/.test(wf) && /cancel-in-progress: false/.test(wf));
 }
 

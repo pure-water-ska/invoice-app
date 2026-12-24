@@ -1,9 +1,9 @@
 name: Deploy to GitHub Pages
 
+# Desktop-only mode: automatic GitHub Pages deploy on push to `main` is disabled.
+# Trigger manually via Actions → Deploy to GitHub Pages → Run workflow if Pages is enabled later.
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:   # allow manual trigger
+  workflow_dispatch:   # manual trigger only
 
 # Scoped per job rather than granted to both: `build` only reads the repo, and the
 # Pages write + OIDC token belong to `deploy` alone.
