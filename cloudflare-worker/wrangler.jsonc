@@ -1,0 +1,28 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/config-schema.json",
+  "name": "wt-invoice-files",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-24",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "FIREBASE_PROJECT_ID": "invoice-app-3033a"
+  },
+  "r2_buckets": [
+    {
+      "binding": "FILES_BUCKET",
+      "bucket_name": "wt-invoice-files"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "FILES_DB",
+      "database_name": "wt-invoice-file-index",
+      "database_id": "2197f7f6-551b-4f79-9531-68324ae5f3a1"
+    }
+  ]
+}

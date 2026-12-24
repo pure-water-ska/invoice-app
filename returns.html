@@ -190,7 +190,7 @@
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
-<script src="utils.js?v=1.0.275"></script><script src="db.js?v=1.0.275"></script><script src="auth.js?v=1.0.275"></script><script src="nav.js?v=1.0.275"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.276"></script><script src="db.js?v=1.0.276"></script><script src="auth.js?v=1.0.276"></script><script src="nav.js?v=1.0.276"></script><script src="idb.js?v=1.0.276"></script><script src="image-store.js?v=1.0.276"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.requirePage('returns');
 DB.init();
@@ -339,9 +339,10 @@ function openReturnModal(id) {
         _pendingImages = [...r.images];
         document.getElementById('imagePreviewRow').innerHTML = r.images.map((src,i) =>
           `<div class="position-relative" id="imgwrap${i}">
-            <img src="${src}" style="height:80px;border-radius:6px;object-fit:cover">
+            ${(window.Images && Images.isRef(src)) ? `<img src="" data-imgref="${src}" style="height:80px;border-radius:6px;object-fit:cover;cursor:zoom-in" onclick="Images.openViewer('${src}',{title:'รูปคืนสินค้า'})">` : `<img src="${src}" style="height:80px;border-radius:6px;object-fit:cover">`} 
             <button class="btn btn-danger btn-sm position-absolute top-0 end-0 p-0 px-1" onclick="removeImg(${i})" style="font-size:10px">×</button>
           </div>`).join('');
+        if (window.Images && Images.loadThumbs) Images.loadThumbs(document.getElementById('imagePreviewRow'));
       }
     }
   } else {
@@ -523,7 +524,7 @@ function removeImg(i) {
   if (w) w.remove();
 }
 
-function saveReturn() {
+async function saveReturn() {
   const custId = document.getElementById('returnCustId').value;
   const srcInv = document.getElementById('returnSourceInv').value.trim();
   const reason = document.getElementById('returnReason').value.trim();
@@ -543,7 +544,15 @@ function saveReturn() {
     return;
   }
 
-  const images = _pendingImages.filter(Boolean);
+  const rawImages = _pendingImages.filter(Boolean);
+  const images = [];
+  for (let idx = 0; idx < rawImages.length; idx++) {
+    let src = rawImages[idx];
+    if (window.Images && Images.isInline(src)) {
+      try { src = await Images.store(src, { kind: 'return', invoiceNumber: srcInv, filename: `return_${srcInv || 'item'}_${idx + 1}.jpg` }); } catch (e) { console.warn('[saveReturn→Images]', e); }
+    }
+    images.push(src);
+  }
   const data = {
     customerId: custId, sourceInvoice: srcInv,
     items: validItems,
@@ -637,10 +646,11 @@ function viewReturn(id) {
         ${r.images?.length ? `
         <div class="text-muted small mb-1">รูปภาพ (${r.images.length})</div>
         <div class="d-flex flex-wrap gap-2">
-          ${r.images.map(src=>`<a href="${src}" target="_blank"><img src="${src}" style="height:100px;border-radius:6px;object-fit:cover"></a>`).join('')}
+          ${r.images.map((src, idx) => (window.Images && Images.isRef(src)) ? `<img src="" data-imgref="${src}" style="height:100px;border-radius:6px;object-fit:cover;cursor:zoom-in" onclick="Images.openViewer('${src}',{title:'รูปคืนสินค้า ${r.sourceInvoice||''}',filename:'return_${r.sourceInvoice||'img'}_${idx+1}.jpg'})">` : `<img src="${src}" style="height:100px;border-radius:6px;object-fit:cover;cursor:zoom-in" onclick="window.Images && Images.openViewer ? Images.openViewer(this.src,{title:'รูปคืนสินค้า'}) : window.open(this.src,'_blank')">`).join('')}
         </div>` : '<div class="text-muted small">ไม่มีรูปภาพ</div>'}
       </div>
     </div>`;
+  if (window.Images && Images.loadThumbs) Images.loadThumbs(document.getElementById('viewReturnModal'));
   new bootstrap.Modal(document.getElementById('viewReturnModal')).show();
 }
 

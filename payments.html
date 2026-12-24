@@ -146,14 +146,19 @@
   </div>
 </div>
 
-<!-- lightbox -->
+<!-- lightbox (thumbnail-first + on-demand full-res from Cloudflare R2) -->
 <div id="lightbox" class="img-fullscreen" style="display:none" onclick="this.style.display='none'">
-  <div class="lightbox-inner" onclick="event.stopPropagation()">
-    <img id="lightboxImg" src="">
-    <div class="lightbox-actions">
-      <button type="button" class="lightbox-btn" title="คัดลอกรูปภาพ" aria-label="คัดลอกรูปภาพ" onclick="copyLightboxImage()"><i class="bi bi-clipboard"></i></button>
-      <button type="button" class="lightbox-btn" title="ปิด" aria-label="ปิด" onclick="document.getElementById('lightbox').style.display='none'"><i class="bi bi-x-lg"></i></button>
+  <div class="lightbox-inner" onclick="event.stopPropagation()" style="max-width:94vw">
+    <div id="lightboxBar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:rgba(24,24,27,.92);border-radius:8px;margin-bottom:8px;color:#fff;font-size:12px">
+      <span id="lightboxBadge" class="badge bg-secondary" style="font-size:11px">รูปภาพ</span>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <button type="button" id="lightboxFullBtn" class="btn btn-sm btn-primary py-0 px-2" style="display:none" onclick="loadLightboxFull()"><i class="bi bi-zoom-in me-1"></i>โหลดภาพชัดเต็ม</button>
+        <button type="button" id="lightboxDlBtn" class="btn btn-sm btn-success py-0 px-2" onclick="downloadLightboxImage()"><i class="bi bi-download me-1"></i>ดาวน์โหลด</button>
+        <button type="button" class="lightbox-btn" title="คัดลอกรูปภาพ" aria-label="คัดลอกรูปภาพ" onclick="copyLightboxImage()"><i class="bi bi-clipboard"></i></button>
+        <button type="button" class="lightbox-btn" title="ปิด" aria-label="ปิด" onclick="document.getElementById('lightbox').style.display='none'"><i class="bi bi-x-lg"></i></button>
+      </div>
     </div>
+    <img id="lightboxImg" src="">
     <div id="lightboxToast" class="lightbox-toast"></div>
   </div>
 </div>
@@ -737,7 +742,7 @@
 <script src="./vendor/html2canvas.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script src="utils.js?v=1.0.275"></script><script src="db.js?v=1.0.275"></script><script src="auth.js?v=1.0.275"></script><script src="nav.js?v=1.0.275"></script><script src="idb.js?v=1.0.275"></script><script src="image-store.js?v=1.0.162"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.276"></script><script src="db.js?v=1.0.276"></script><script src="auth.js?v=1.0.276"></script><script src="nav.js?v=1.0.276"></script><script src="idb.js?v=1.0.276"></script><script src="image-store.js?v=1.0.276"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.require();
 DB.init();
@@ -950,12 +955,11 @@ function _isDrv(s) {
   return (window.Images && Images.isLegacyDrive) ? Images.isLegacyDrive(s) : (typeof s === 'string' && s.startsWith('drv|'));
 }
 
-async function _drvUpload(b64, filename) {
+async function _drvUpload(b64, filename, invoiceNumber) {
   if (!b64) return b64;
-  // Offload base64 to image-store so it stays OUT of the record and in-memory cache.
-  // Returns an "img:<id>" ref (R2-ready via Images.store in Phase 3).
+  // Offload base64 to image-store (Phase 3: tiny thumbnail in Firestore + full-res in R2).
   if (window.Images && Images.isInline(b64)) {
-    try { return await Images.store(b64, { filename }); }
+    try { return await Images.store(b64, { kind: 'image', filename, invoiceNumber: invoiceNumber || '' }); }
     catch (e) { console.warn('[_drvUpload→Images]', e.message); }
   }
   return b64;
@@ -1218,7 +1222,7 @@ async function viewPdfInvoice(num) {
     return;
   }
 
-  // ── 2. Firestore pdf_pages (cross-device image) ───────────────────────────
+  // ── 2. Firestore pdf_pages (thumbnail) + Cloudflare R2 (full page & raw PDF) ──
   if (inv.hasPdfPage && window.Sync?.ready) {
     if (!_pdfModal) _pdfModal = new bootstrap.Modal(document.getElementById('pdfPageModal'));
     document.getElementById('pdfPageTitle').textContent = 'PDF ใบกำกับ ' + num;
@@ -1227,9 +1231,53 @@ async function viewPdfInvoice(num) {
     _pdfModal.show();
     try {
       const doc = await Sync._orgRef().collection('pdf_pages').doc(num).get();
-      if (doc.exists && doc.data().image) {
+      const d = doc.exists ? doc.data() : null;
+      if (d && (d.image || d.r2PageId || d.r2PdfId)) {
+        const hasR2Page = !!d.r2PageId;
+        const hasR2Pdf  = !!d.r2PdfId;
+        const fmtSz = (window.Images && Images._fmtBytes) ? Images._fmtBytes : (n => Math.round((n||0)/1024) + ' KB');
+        const toolbar = (hasR2Page || hasR2Pdf) ? `
+          <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 px-3 py-2 bg-light border-bottom small">
+            <span id="pdfPageBadge" class="badge ${hasR2Page ? 'bg-warning text-dark' : 'bg-success'}">
+              ${hasR2Page ? '⚡ ภาพตัวอย่าง (Firestore)' : '✓ ภาพเต็ม'}
+            </span>
+            <div class="d-flex flex-wrap gap-2">
+              ${hasR2Page ? `<button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" id="btnPdfLoadFull"><i class="bi bi-zoom-in me-1"></i>โหลดภาพชัดเต็ม${d.pageSize ? ' (' + fmtSz(d.pageSize) + ')' : ''}</button>` : ''}
+              ${hasR2Pdf  ? `<button type="button" class="btn btn-sm btn-primary py-0 px-2" id="btnPdfDownloadRaw"><i class="bi bi-download me-1"></i>ดาวน์โหลดไฟล์ PDF ต้นฉบับ${d.pdfSize ? ' (' + fmtSz(d.pdfSize) + ')' : ''}</button>` : ''}
+            </div>
+          </div>` : '';
         document.getElementById('pdfPageBody').innerHTML =
-          `<img src="${doc.data().image}" style="width:100%;height:auto;display:block;" alt="PDF ${num}">`;
+          toolbar +
+          (d.image ? `<img id="pdfPageImgEl" src="${d.image}" style="width:100%;height:auto;display:block;" alt="PDF ${num}">`
+                   : '<div class="p-4 text-center text-muted">กดปุ่มด้านบนเพื่อดาวน์โหลดไฟล์ PDF</div>');
+        if (hasR2Page) {
+          const btnFull = document.getElementById('btnPdfLoadFull');
+          btnFull?.addEventListener('click', async () => {
+            btnFull.disabled = true;
+            btnFull.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังโหลดจาก R2...';
+            try {
+              const full = await R2.fetchDataUrl(d.r2PageId);
+              const imgEl = document.getElementById('pdfPageImgEl');
+              if (imgEl && full) imgEl.src = full;
+              const badge = document.getElementById('pdfPageBadge');
+              if (badge) { badge.className = 'badge bg-success'; badge.textContent = '✓ ภาพชัดเต็ม (R2)'; }
+              btnFull.remove();
+            } catch (err) {
+              btnFull.disabled = false;
+              btnFull.innerHTML = '<i class="bi bi-zoom-in me-1"></i>ลองโหลดใหม่';
+              Utils.showAlert('โหลดภาพเต็มจาก R2 ไม่สำเร็จ: ' + (err.message || err), 'danger');
+            }
+          });
+        }
+        if (hasR2Pdf) {
+          const btnDl = document.getElementById('btnPdfDownloadRaw');
+          btnDl?.addEventListener('click', async () => {
+            btnDl.disabled = true;
+            try { await R2.downloadFile(d.r2PdfId, d.pdfFilename || (num + '.pdf')); }
+            catch (err) { Utils.showAlert('ดาวน์โหลด PDF ไม่สำเร็จ: ' + (err.message || err), 'danger'); }
+            btnDl.disabled = false;
+          });
+        }
       } else {
         document.getElementById('pdfPageBody').innerHTML =
           '<p class="text-muted text-center py-3">ไม่พบภาพ PDF ในระบบ</p>';
@@ -1803,22 +1851,97 @@ function openLightbox(previewId) {
   document.getElementById('lightbox').style.display = 'flex';
 }
 
+let _lbCurrentSrc = '';
+
 function openLightboxSrc(src) {
-  const lbImg = document.getElementById('lightboxImg');
-  const lb    = document.getElementById('lightbox');
+  const lbImg   = document.getElementById('lightboxImg');
+  const lb      = document.getElementById('lightbox');
+  const badge   = document.getElementById('lightboxBadge');
+  const fullBtn = document.getElementById('lightboxFullBtn');
+  const dlBtn   = document.getElementById('lightboxDlBtn');
+  _lbCurrentSrc = src || '';
+
   if (_isDrv(src)) {
     const url = _drvViewUrl(src);
     if (url) window.open(url, '_blank', 'noopener');
-  } else if (window.Images && Images.isRef(src)) {
+    return;
+  }
+
+  if (fullBtn) { fullBtn.style.display = 'none'; fullBtn.disabled = false; fullBtn.innerHTML = '<i class="bi bi-zoom-in me-1"></i>โหลดภาพชัดเต็ม'; }
+  if (dlBtn)   { dlBtn.style.display = ''; dlBtn.disabled = false; }
+
+  if (window.Images && Images.isRef(src)) {
     lbImg.src = '';
+    if (badge) { badge.className = 'badge bg-secondary'; badge.textContent = 'กำลังโหลด...'; }
     lb.style.display = 'flex';
-    const resolver = Images.resolveFull ? Images.resolveFull.bind(Images) : Images.resolve.bind(Images);
-    resolver(src).then(b => { if (b) lbImg.src = b; }).catch(() => {});
+    const thumbFn = Images.resolveThumb ? Images.resolveThumb.bind(Images) : Images.resolve.bind(Images);
+    thumbFn(src).then(async b => {
+      if (_lbCurrentSrc !== src) return;
+      if (b) lbImg.src = b;
+      const meta = Images.getMeta ? await Images.getMeta(src) : { hasR2: false };
+      if (_lbCurrentSrc !== src) return;
+      if (meta && meta.hasR2) {
+        if (badge) { badge.className = 'badge bg-warning text-dark'; badge.textContent = '⚡ ภาพตัวอย่าง (Firestore)'; }
+        if (fullBtn) {
+          fullBtn.style.display = '';
+          const sz = meta.size && Images._fmtBytes ? ` (${Images._fmtBytes(meta.size)})` : '';
+          fullBtn.innerHTML = `<i class="bi bi-zoom-in me-1"></i>โหลดภาพชัดเต็ม${sz}`;
+        }
+      } else {
+        if (badge) { badge.className = 'badge bg-success'; badge.textContent = '✓ ภาพเต็ม'; }
+      }
+    }).catch(() => {});
   } else {
     const el = document.getElementById(src);
     lbImg.src = el ? (el.querySelector('img')?.src || '') : src;
+    if (badge) { badge.className = 'badge bg-success'; badge.textContent = '✓ ภาพเต็ม'; }
     lb.style.display = 'flex';
   }
+}
+
+async function loadLightboxFull() {
+  const src = _lbCurrentSrc;
+  if (!src || !window.Images || !Images.isRef(src)) return;
+  const fullBtn = document.getElementById('lightboxFullBtn');
+  const badge   = document.getElementById('lightboxBadge');
+  const lbImg   = document.getElementById('lightboxImg');
+  if (fullBtn) { fullBtn.disabled = true; fullBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังโหลดจาก R2...'; }
+  try {
+    const full = await Images.resolveFull(src);
+    if (_lbCurrentSrc !== src) return;
+    if (full) lbImg.src = full;
+    const meta = Images.getMeta ? await Images.getMeta(src) : {};
+    const sz = meta && meta.size && Images._fmtBytes ? ` · ${Images._fmtBytes(meta.size)}` : '';
+    if (badge) { badge.className = 'badge bg-success'; badge.textContent = `✓ ภาพชัดเต็ม (R2${sz})`; }
+    if (fullBtn) fullBtn.style.display = 'none';
+    _lbToast('โหลดภาพชัดเต็มจาก R2 แล้ว');
+  } catch (e) {
+    if (fullBtn) { fullBtn.disabled = false; fullBtn.innerHTML = '<i class="bi bi-zoom-in me-1"></i>ลองโหลดใหม่'; }
+    _lbToast('โหลดไม่สำเร็จ');
+  }
+}
+
+async function downloadLightboxImage() {
+  const src = _lbCurrentSrc;
+  const dlBtn = document.getElementById('lightboxDlBtn');
+  if (dlBtn) dlBtn.disabled = true;
+  try {
+    if (window.Images && (Images.isRef(src) || Images.isInline(src))) {
+      await Images.downloadFull(src, 'payment_image.jpg');
+      _lbToast('ดาวน์โหลดไฟล์เต็มแล้ว');
+    } else {
+      const lbImg = document.getElementById('lightboxImg');
+      if (lbImg?.src) {
+        const a = document.createElement('a');
+        a.href = lbImg.src; a.download = 'payment_image.jpg';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        _lbToast('ดาวน์โหลดแล้ว');
+      }
+    }
+  } catch (e) {
+    _lbToast('ดาวน์โหลดไม่สำเร็จ');
+  }
+  if (dlBtn) dlBtn.disabled = false;
 }
 
 function _lbToast(msg) {
@@ -1832,7 +1955,14 @@ function _lbToast(msg) {
 
 async function copyLightboxImage() {
   const lbImg = document.getElementById('lightboxImg');
-  const src = lbImg?.src;
+  let src = lbImg?.src;
+  // Auto-upgrade to full-res from R2 if copying an R2-backed thumbnail
+  if (_lbCurrentSrc && window.Images && Images.isRef(_lbCurrentSrc)) {
+    try {
+      const full = await Images.resolveFull(_lbCurrentSrc);
+      if (full) { src = full; if (lbImg) lbImg.src = full; }
+    } catch {}
+  }
   if (!src) return;
   try {
     const resp = await fetch(src);

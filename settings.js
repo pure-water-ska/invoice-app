@@ -18,9 +18,15 @@ window.addEventListener('DOMContentLoaded', () => {
   renderLocalFolderCard();
   if (Auth.isAdmin()) renderErrorLog();
   renderFsStatus();
+  if (Auth.isAdmin() && window.R2) {
+    const ob = document.getElementById('r2OrgBadge');
+    if (ob) ob.textContent = 'org: ' + R2.orgId();
+    if (window.Sync && Sync.ready) refreshR2Stats();
+  }
   window.addEventListener('sync:error', renderFsStatus);
   window.addEventListener('sync:ready', () => {
     renderFsStatus();
+    if (Auth.isAdmin() && window.R2) refreshR2Stats();
     loadCompanySettings();   // reload form fields after Firestore data arrives
     loadAutoBackup();        // reload auto-backup toggle
     loadAutoRestorePoint();  // reload auto restore point toggles
@@ -1222,6 +1228,80 @@ async function fsSyncNow() {
 function esc(s) {
   return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;')
     .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+/* ─── Cloudflare R2 Storage Card (Phase 3) ──────────────────────────────── */
+const _R2_KIND_LABELS = {
+  image:       '🧾 สลิป/ใบเซ็น',
+  pdf_page:    '🖼 หน้า PDF',
+  pdf:         '📄 ไฟล์ PDF',
+  label:       '🏷 ฉลากขวด',
+  return:      '↩ คืนสินค้า',
+  cap_receipt: '🧴 รับฝาขวด',
+  backup:      '💾 สำรอง',
+};
+
+async function refreshR2Stats() {
+  const stEl    = document.getElementById('r2StatusText');
+  const cntEl   = document.getElementById('r2FileCount');
+  const szEl    = document.getElementById('r2TotalSize');
+  const pctEl   = document.getElementById('r2QuotaPct');
+  const pillsEl = document.getElementById('r2KindPills');
+  const orgEl   = document.getElementById('r2OrgBadge');
+  const msgEl   = document.getElementById('r2Msg');
+  const btn     = document.getElementById('btnR2Refresh');
+  if (!stEl || !window.R2) return;
+
+  if (orgEl) orgEl.textContent = 'org: ' + R2.orgId();
+  if (btn) btn.disabled = true;
+  if (msgEl) msgEl.classList.add('d-none');
+
+  try {
+    const s = await R2.stats();
+    const fmt = (window.Images && Images._fmtBytes) ? Images._fmtBytes : (n => Math.round((n || 0) / 1024) + ' KB');
+    const freeBytes = 10 * 1024 * 1024 * 1024;
+    const pct = ((s.totalBytes || 0) / freeBytes * 100);
+    stEl.innerHTML = '<span class="text-success">✅ เชื่อมต่อแล้ว</span>';
+    if (cntEl) cntEl.textContent = Utils.formatNumber(s.totalCount || 0) + ' ไฟล์';
+    if (szEl)  szEl.textContent  = fmt(s.totalBytes || 0);
+    if (pctEl) pctEl.textContent = `ใช้ไป ${pct < 0.1 && s.totalBytes > 0 ? '<0.1' : pct.toFixed(1)}% ของ 10 GB ฟรี`;
+    if (pillsEl) {
+      const entries = Object.entries(s.byKind || {});
+      pillsEl.innerHTML = entries.length
+        ? entries.map(([k, v]) =>
+            `<span class="badge bg-light text-dark border fw-normal">${_R2_KIND_LABELS[k] || esc(k)}: <strong>${v.count}</strong> (${fmt(v.bytes)})</span>`
+          ).join('')
+        : '<span class="text-muted small">ยังไม่มีไฟล์ใน R2 (org: ' + esc(s.orgId || R2.orgId()) + ')</span>';
+    }
+  } catch (e) {
+    stEl.innerHTML = '<span class="text-warning">⚠ ยังไม่พร้อม</span>';
+    if (msgEl) {
+      msgEl.className = 'alert alert-warning small py-2 mb-2';
+      msgEl.classList.remove('d-none');
+      msgEl.textContent = 'ดึงสถิติ R2 ไม่สำเร็จ: ' + (e.message || e);
+    }
+  }
+  if (btn) btn.disabled = false;
+}
+
+async function testR2Connection() {
+  const msgEl = document.getElementById('r2Msg');
+  const btn   = document.getElementById('btnR2Test');
+  if (!msgEl || !window.R2) return;
+  if (btn) btn.disabled = true;
+  msgEl.className = 'alert alert-info small py-2 mb-2';
+  msgEl.classList.remove('d-none');
+  msgEl.textContent = 'กำลังทดสอบเชื่อมต่อ Cloudflare Worker...';
+  const h = await R2.health();
+  if (h.ok) {
+    msgEl.className = 'alert alert-success small py-2 mb-2';
+    msgEl.textContent = `✅ Worker ปกติ (HTTP ${h.status} · ${h.ms} ms · org: ${R2.orgId()})`;
+    refreshR2Stats();
+  } else {
+    msgEl.className = 'alert alert-danger small py-2 mb-2';
+    msgEl.textContent = `❌ เชื่อมต่อ Worker ไม่สำเร็จ: ${h.error || ('HTTP ' + h.status)}`;
+  }
+  if (btn) btn.disabled = false;
 }
 
 /* ─── Archive Old Invoices ──────────────────────────────────────────────── */

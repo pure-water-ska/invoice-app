@@ -60,7 +60,7 @@ patch('utils.js', s =>
 // request URL each release; since the SW matches by exact URL (no ignoreSearch)
 // the new query misses the cached entry and falls through to the network/bundle,
 // guaranteeing a FRESH copy on the very first launch of the new version.
-const BUST_FILES = ['utils.js', 'db.js', 'auth.js', 'idb.js', 'nav.js', 'settings.js', 'connection-status.js'];
+const BUST_FILES = ['utils.js', 'db.js', 'auth.js', 'idb.js', 'image-store.js', 'nav.js', 'settings.js', 'connection-status.js'];
 
 // CSS had exactly the same problem and none of the protection: style.css is precached
 // by the SW and its <link> carried NO query at all, so a brand-new rule could arrive

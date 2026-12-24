@@ -164,7 +164,7 @@
 <script src="./vendor/html2canvas.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
-<script src="utils.js?v=1.0.275"></script><script src="db.js?v=1.0.275"></script><script src="auth.js?v=1.0.275"></script><script src="nav.js?v=1.0.275"></script><script src="idb.js?v=1.0.275"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.276"></script><script src="db.js?v=1.0.276"></script><script src="auth.js?v=1.0.276"></script><script src="nav.js?v=1.0.276"></script><script src="idb.js?v=1.0.276"></script><script src="image-store.js?v=1.0.276"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.require();
 try { DB.init(); } catch(e) {
@@ -310,22 +310,25 @@ body{margin:0;padding:0;background:#fff;font-family:'Sarabun','TH Sarabun New',s
         } catch(e) { console.warn('[PdfPage] hasPdfPage set failed:', e.message); }
       }
 
-      // ── 2. Firestore pdf_pages — cross-device image storage ─────────────────
-      // Use Date.now() instead of FieldValue.serverTimestamp() to avoid dependency
-      // on the firebase global which may not be initialized at call time.
+      // ── 2. Firestore pdf_pages (thumbnail) + Cloudflare R2 (full page & raw PDF) ──
       if (invoiceNumber && firstPageJpeg) {
         const uploadPage = async () => {
           if (!window.Sync?.ready) return; // called again after sync:ready if needed
           try {
-            if ((window.Sync && Sync.countWrite)) Sync.countWrite('pdf_pages', 1);
-            await Sync._orgRef().collection('pdf_pages').doc(invoiceNumber).set({
-              image:         firstPageJpeg,
-              invoiceNumber: invoiceNumber,
-              uploadedAt:    new Date().toISOString(),
-              _by:           Sync._deviceId,
-            });
-            console.log('[PdfPage] stored in Firestore:', invoiceNumber);
-          } catch(e) { console.warn('[PdfPage] Firestore upload failed:', e.message); }
+            if (window.Images && typeof Images.storePdf === 'function') {
+              await Images.storePdf(invoiceNumber, firstPageJpeg, blob, filename);
+              console.log('[PdfPage] stored thumbnail in Firestore + full PDF/page in R2:', invoiceNumber);
+            } else {
+              if ((window.Sync && Sync.countWrite)) Sync.countWrite('pdf_pages', 1);
+              await Sync._orgRef().collection('pdf_pages').doc(invoiceNumber).set({
+                image:         firstPageJpeg,
+                invoiceNumber: invoiceNumber,
+                uploadedAt:    new Date().toISOString(),
+                _by:           Sync._deviceId,
+              });
+              console.log('[PdfPage] stored in Firestore:', invoiceNumber);
+            }
+          } catch(e) { console.warn('[PdfPage] upload failed:', e.message); }
         };
         if (window.Sync?.ready) {
           uploadPage();

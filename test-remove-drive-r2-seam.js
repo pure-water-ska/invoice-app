@@ -121,7 +121,7 @@ function testPaymentsHelpers() {
   const end = html.indexOf('async function _uploadPaymentImages(');
   const slice1 = html.slice(start, end);
 
-  const lbStart = html.indexOf('function openLightboxSrc(');
+  const lbStart = html.indexOf('let _lbCurrentSrc =');
   const lbEnd = html.indexOf('function _lbToast(');
   const slice2 = html.slice(lbStart, lbEnd);
 
@@ -130,9 +130,12 @@ function testPaymentsHelpers() {
   const slice3 = html.slice(urlStart, urlEnd);
 
   const opened = [];
+  const resolvedThumb = [];
   const resolvedFull = [];
   const lbImg = { src: '' };
   const lb = { style: { display: 'none' } };
+  const dummyBtn = { style: {}, disabled: false, innerHTML: '' };
+  const dummyBadge = { className: '', textContent: '' };
 
   const sandbox = {
     window: {
@@ -145,15 +148,24 @@ function testPaymentsHelpers() {
         isRef: v => typeof v === 'string' && v.startsWith('img:'),
         isInline: v => typeof v === 'string' && v.startsWith('data:'),
         async store(b64) { return 'img:stored1'; },
-        async resolveThumb(r) { return 'data:image/jpeg;base64,TH'; },
+        async resolveThumb(r) { resolvedThumb.push(r); return 'data:image/jpeg;base64,TH'; },
         async resolveFull(r) { resolvedFull.push(r); return 'data:image/jpeg;base64,FL'; },
+        async getMeta() { return { hasR2: true, size: 409600 }; },
+        _fmtBytes: n => Math.round(n / 1024) + ' KB',
       },
       open(url, target, feat) { opened.push({ url, target, feat }); },
     },
     document: {
-      getElementById(id) { return id === 'lightboxImg' ? lbImg : id === 'lightbox' ? lb : null; },
+      getElementById(id) {
+        if (id === 'lightboxImg') return lbImg;
+        if (id === 'lightbox') return lb;
+        if (id === 'lightboxBadge') return dummyBadge;
+        if (id === 'lightboxFullBtn' || id === 'lightboxDlBtn') return dummyBtn;
+        return null;
+      },
       querySelectorAll() { return []; },
     },
+    _lbToast() {},
     console,
   };
   sandbox.Images = sandbox.window.Images;
@@ -174,7 +186,11 @@ function testPaymentsHelpers() {
     opened[0]);
 
   sandbox.openLightboxSrc('img:abc');
-  t('openLightboxSrc on img:<id> routes through Images.resolveFull()',
+  t('openLightboxSrc on img:<id> opens thumbnail-first via Images.resolveThumb()',
+    resolvedThumb.length === 1 && resolvedThumb[0] === 'img:abc', resolvedThumb);
+
+  sandbox.loadLightboxFull();
+  t('loadLightboxFull() fetches full-res on demand via Images.resolveFull()',
     resolvedFull.length === 1 && resolvedFull[0] === 'img:abc', resolvedFull);
 
   t('inv.driveFileId plain external link is still preserved in payments.html',

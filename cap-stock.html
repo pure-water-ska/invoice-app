@@ -214,7 +214,7 @@
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
-<script src="utils.js?v=1.0.275"></script><script src="db.js?v=1.0.275"></script><script src="auth.js?v=1.0.275"></script><script src="nav.js?v=1.0.275"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.276"></script><script src="db.js?v=1.0.276"></script><script src="auth.js?v=1.0.276"></script><script src="nav.js?v=1.0.276"></script><script src="idb.js?v=1.0.276"></script><script src="image-store.js?v=1.0.276"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.requirePage('cap_stock');
 DB.init();
@@ -342,23 +342,24 @@ function renderOverviewHistory() {
     <td class="text-muted small">${r.note}</td>
     <td class="text-center">
       ${r.type === 'in' && r.image
-        ? `<img src="${r.image}" class="img-thumb" style="max-height:36px" onclick="openLightbox('${r.id}')" data-src="${r.image}">`
+        ? `${(window.Images && Images.isRef(r.image)) ? `<img src="" data-imgref="${r.image}" class="img-thumb" style="max-height:36px;cursor:zoom-in" onclick="openLightbox('${r.id}')" data-src="${r.image}">` : `<img src="${r.image}" class="img-thumb" style="max-height:36px;cursor:zoom-in" onclick="openLightbox('${r.id}')" data-src="${r.image}">`}`
         : ''}
       ${r.type === 'in'
         ? `<button class="btn btn-sm btn-outline-danger py-0 px-1 ms-1" onclick="deleteReceipt('${r.id}')" title="ลบ"><i class="bi bi-trash"></i></button>`
         : ''}
     </td>
   </tr>`).join('');
+  if (window.Images && Images.loadThumbs) Images.loadThumbs(tbody);
 }
 
 function openLightbox(id) {
   const el = document.querySelector(`[data-src][onclick*="${id}"]`);
   if (!el) return;
-  document.getElementById('lightboxImg').src = el.dataset.src;
-  document.getElementById('lightbox').style.display = 'flex';
+  openLightboxSrc(el.dataset.src);
 }
 
 function openLightboxSrc(src) {
+  if (window.Images && Images.openViewer) { Images.openViewer(src, { title: 'ใบรับฝาขวด PET', filename: 'cap_receipt.jpg' }); return; }
   document.getElementById('lightboxImg').src = src;
   document.getElementById('lightbox').style.display = 'flex';
 }
@@ -476,7 +477,7 @@ function clearRecImage() {
   document.getElementById('recImage').value = '';
 }
 
-function saveReceipt() {
+async function saveReceipt() {
   const colorId = document.getElementById('recColor').value;
   const qty     = parseFloat(document.getElementById('recQty').value);
   const date    = Utils.parseBEToISO(document.getElementById('recDate').value) || Utils.todayInputValue();
@@ -485,6 +486,10 @@ function saveReceipt() {
   if (!date) { Utils.showAlert('กรุณาเลือกวันที่', 'warning', 'receiveAlert'); return; }
 
   const color = DB.getCapColors().find(c => c.id === colorId);
+  let imgVal = recImageB64;
+  if (imgVal && window.Images && Images.isInline(imgVal)) {
+    try { imgVal = await Images.store(imgVal, { kind: 'cap_receipt', filename: `cap_${color?.color || 'receipt'}_${date}.jpg` }); } catch (e) { console.warn('[saveReceipt→Images]', e); }
+  }
   DB.addCapReceipt({
     id:           Utils.uuid(),
     colorId,
@@ -493,7 +498,7 @@ function saveReceipt() {
     date,
     supplier:     document.getElementById('recSupplier').value.trim(),
     notes:        document.getElementById('recNote').value.trim(),
-    receiptImage: recImageB64,
+    receiptImage: imgVal,
     createdAt:    new Date().toISOString(),
     createdBy:    session.name,
     createdByUser: session.username

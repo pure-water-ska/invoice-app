@@ -136,7 +136,7 @@
 </div>
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
-<script src="utils.js?v=1.0.275"></script><script src="db.js?v=1.0.275"></script><script src="auth.js?v=1.0.275"></script><script src="nav.js?v=1.0.275"></script><script src="idb.js?v=1.0.275"></script>
+<script src="utils.js?v=1.0.276"></script><script src="db.js?v=1.0.276"></script><script src="auth.js?v=1.0.276"></script><script src="nav.js?v=1.0.276"></script><script src="idb.js?v=1.0.276"></script><script src="image-store.js?v=1.0.276"></script>
 <script>
 pdfjsLib.GlobalWorkerOptions.workerSrc =
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
@@ -774,11 +774,15 @@ async function savePdfForCard(ci, d) {
     if (window.Sync?.ready) {
       try {
         const compressed = await compressDataUrl(card._pageImageUrl, 1400, 0.78);
-        await Sync._orgRef().collection('pdf_pages').doc(d.invoiceNumber).set({
-          image: compressed, invoiceNumber: d.invoiceNumber,
-          uploadedAt: new Date().toISOString(), _by: Sync._deviceId,
-        });
-      } catch(e) { console.warn('[PdfPage] Firestore upload failed:', e.message); }
+        if (window.Images && typeof Images.storePdf === 'function') {
+          await Images.storePdf(d.invoiceNumber, compressed, blob, fn);
+        } else {
+          await Sync._orgRef().collection('pdf_pages').doc(d.invoiceNumber).set({
+            image: compressed, invoiceNumber: d.invoiceNumber,
+            uploadedAt: new Date().toISOString(), _by: Sync._deviceId,
+          });
+        }
+      } catch(e) { console.warn('[PdfPage] upload failed:', e.message); }
     }
   }
 

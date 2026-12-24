@@ -194,7 +194,7 @@ mark { background:#fff3cd; padding:0 2px; border-radius:2px; }
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
-<script src="utils.js?v=1.0.275"></script><script src="db.js?v=1.0.275"></script><script src="auth.js?v=1.0.275"></script><script src="nav.js?v=1.0.275"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.276"></script><script src="db.js?v=1.0.276"></script><script src="auth.js?v=1.0.276"></script><script src="nav.js?v=1.0.276"></script><script src="idb.js?v=1.0.276"></script><script src="image-store.js?v=1.0.276"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.require();
 DB.init();
@@ -307,7 +307,7 @@ function render() {
                     <i class="bi bi-palette me-1"></i>${hl(v.colorName,q)}</span>` : ''}
                 </div>
                 ${v.note ? `<div class="tl-note"><i class="bi bi-chat-left-text me-1 opacity-50"></i>${hl(v.note,q)}</div>` : ''}
-                ${v.image ? `<div class="mt-2"><img src="${v.image}" class="tl-img" onclick="openLightboxById('${v.id}')"></div>` : ''}
+                ${v.image ? `<div class="mt-2">${(window.Images && Images.isRef(v.image)) ? `<img src="" data-imgref="${v.image}" class="tl-img" onclick="openLightboxById('${v.id}')">` : `<img src="${v.image}" class="tl-img" onclick="openLightboxById('${v.id}')">`}</div>` : ''}
                 <div class="tl-by mt-1">บันทึกโดย ${v.createdBy||'-'} · ${Utils.formatDateTimeTH(v.createdAt)}</div>
               </div>
               <div class="d-flex flex-column align-items-end gap-1">
@@ -335,6 +335,7 @@ function render() {
   });
 
   document.getElementById('tlOutput').innerHTML = html;
+  if (window.Images && Images.loadThumbs) Images.loadThumbs(document.getElementById('tlOutput'));
 }
 
 // ── Modal ─────────────────────────────────────────────────────────────────────
@@ -363,6 +364,7 @@ function openModal(id) {
       if (v.image) {
         verImageB64 = v.image;
         document.getElementById('vImagePreview').innerHTML = imgPreviewHtml(v.image);
+        if (window.Images && Images.loadThumbs) Images.loadThumbs(document.getElementById('vImagePreview'));
       }
       updateBrandDatalist(v.customerId);
     }
@@ -389,7 +391,7 @@ function updateBrandDatalist(custId) {
 }
 
 // ── Save / Delete ─────────────────────────────────────────────────────────────
-function saveVersion() {
+async function saveVersion() {
   const custId = document.getElementById('vCust').value;
   const brand  = document.getElementById('vBrand').value.trim();
   const size   = document.getElementById('vSize').value.trim();
@@ -405,6 +407,10 @@ function saveVersion() {
 
   const id   = document.getElementById('verId').value;
   const cust = DB.getCustomerById(custId);
+  let imgVal = verImageB64;
+  if (imgVal && window.Images && Images.isInline(imgVal)) {
+    try { imgVal = await Images.store(imgVal, { kind: 'label', filename: `label_${brand || 'img'}_${Date.now()}.jpg` }); } catch (e) { console.warn('[saveVersion→Images]', e); }
+  }
   const data = {
     customerId: custId,
     brand,
@@ -412,7 +418,7 @@ function saveVersion() {
     date,
     colorName,
     note:      document.getElementById('vNote').value.trim(),
-    image: verImageB64,
+    image: imgVal,
     createdBy: session.name,
     createdByUser: session.username
   };
@@ -467,7 +473,7 @@ function imgPreviewHtml(src) {
   // the element that was clicked — no truncation, no global DOM query that
   // would break when multiple image previews exist on the same page.
   return `<div class="d-flex align-items-start gap-2">
-    <img src="${src}" class="img-thumbnail" style="max-height:160px;cursor:zoom-in" onclick="openLightbox(this.src)">
+    ${(window.Images && Images.isRef(src)) ? `<img src="" data-imgref="${src}" class="img-thumbnail" style="max-height:160px;cursor:zoom-in" onclick="openLightboxSrc('${src}')">` : `<img src="${src}" class="img-thumbnail" style="max-height:160px;cursor:zoom-in" onclick="openLightbox(this.src)">`}
     <button class="btn btn-sm btn-outline-danger" onclick="clearVerImage()"><i class="bi bi-x-lg"></i></button>
   </div>`;
 }
@@ -484,6 +490,7 @@ function openLightbox(fullSrc) {
 }
 
 function openLightboxSrc(src) {
+  if (window.Images && Images.openViewer) { Images.openViewer(src, { title: 'ฉลากขวด', filename: 'bottle_label.jpg' }); return; }
   document.getElementById('lightboxImg').src = src;
   document.getElementById('lightbox').style.display = 'flex';
 }

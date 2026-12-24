@@ -169,7 +169,7 @@
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
-<script src="utils.js?v=1.0.275"></script><script src="db.js?v=1.0.275"></script><script src="auth.js?v=1.0.275"></script><script src="nav.js?v=1.0.275"></script><script src="idb.js?v=1.0.275"></script><script src="image-store.js?v=1.0.162"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.276"></script><script src="db.js?v=1.0.276"></script><script src="auth.js?v=1.0.276"></script><script src="nav.js?v=1.0.276"></script><script src="idb.js?v=1.0.276"></script><script src="image-store.js?v=1.0.276"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.require();
 DB.init();
@@ -383,7 +383,7 @@ async function viewPdfInvoice(num) {
     return;
   }
 
-  // ── 2. Firestore pdf_pages (cross-device image) ───────────────────────────
+  // ── 2. Firestore pdf_pages (thumbnail) + Cloudflare R2 (full page & raw PDF) ──
   if (inv.hasPdfPage && window.Sync?.ready) {
     if (!_pdfModal) _pdfModal = new bootstrap.Modal(document.getElementById('pdfPageModal'));
     document.getElementById('pdfPageTitle').textContent = 'PDF ใบกำกับ ' + num;
@@ -392,9 +392,53 @@ async function viewPdfInvoice(num) {
     _pdfModal.show();
     try {
       const doc = await Sync._orgRef().collection('pdf_pages').doc(num).get();
-      if (doc.exists && doc.data().image) {
+      const d = doc.exists ? doc.data() : null;
+      if (d && (d.image || d.r2PageId || d.r2PdfId)) {
+        const hasR2Page = !!d.r2PageId;
+        const hasR2Pdf  = !!d.r2PdfId;
+        const fmtSz = (window.Images && Images._fmtBytes) ? Images._fmtBytes : (n => Math.round((n||0)/1024) + ' KB');
+        const toolbar = (hasR2Page || hasR2Pdf) ? `
+          <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 px-3 py-2 bg-light border-bottom small">
+            <span id="pdfPageBadge" class="badge ${hasR2Page ? 'bg-warning text-dark' : 'bg-success'}">
+              ${hasR2Page ? '⚡ ภาพตัวอย่าง (Firestore)' : '✓ ภาพเต็ม'}
+            </span>
+            <div class="d-flex flex-wrap gap-2">
+              ${hasR2Page ? `<button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" id="btnPdfLoadFull"><i class="bi bi-zoom-in me-1"></i>โหลดภาพชัดเต็ม${d.pageSize ? ' (' + fmtSz(d.pageSize) + ')' : ''}</button>` : ''}
+              ${hasR2Pdf  ? `<button type="button" class="btn btn-sm btn-primary py-0 px-2" id="btnPdfDownloadRaw"><i class="bi bi-download me-1"></i>ดาวน์โหลดไฟล์ PDF ต้นฉบับ${d.pdfSize ? ' (' + fmtSz(d.pdfSize) + ')' : ''}</button>` : ''}
+            </div>
+          </div>` : '';
         document.getElementById('pdfPageBody').innerHTML =
-          `<img src="${doc.data().image}" style="width:100%;height:auto;display:block;" alt="PDF ${num}">`;
+          toolbar +
+          (d.image ? `<img id="pdfPageImgEl" src="${d.image}" style="width:100%;height:auto;display:block;" alt="PDF ${num}">`
+                   : '<div class="p-4 text-center text-muted">กดปุ่มด้านบนเพื่อดาวน์โหลดไฟล์ PDF</div>');
+        if (hasR2Page) {
+          const btnFull = document.getElementById('btnPdfLoadFull');
+          btnFull?.addEventListener('click', async () => {
+            btnFull.disabled = true;
+            btnFull.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังโหลดจาก R2...';
+            try {
+              const full = await R2.fetchDataUrl(d.r2PageId);
+              const imgEl = document.getElementById('pdfPageImgEl');
+              if (imgEl && full) imgEl.src = full;
+              const badge = document.getElementById('pdfPageBadge');
+              if (badge) { badge.className = 'badge bg-success'; badge.textContent = '✓ ภาพชัดเต็ม (R2)'; }
+              btnFull.remove();
+            } catch (err) {
+              btnFull.disabled = false;
+              btnFull.innerHTML = '<i class="bi bi-zoom-in me-1"></i>ลองโหลดใหม่';
+              Utils.showAlert('โหลดภาพเต็มจาก R2 ไม่สำเร็จ: ' + (err.message || err), 'danger');
+            }
+          });
+        }
+        if (hasR2Pdf) {
+          const btnDl = document.getElementById('btnPdfDownloadRaw');
+          btnDl?.addEventListener('click', async () => {
+            btnDl.disabled = true;
+            try { await R2.downloadFile(d.r2PdfId, d.pdfFilename || (num + '.pdf')); }
+            catch (err) { Utils.showAlert('ดาวน์โหลด PDF ไม่สำเร็จ: ' + (err.message || err), 'danger'); }
+            btnDl.disabled = false;
+          });
+        }
       } else {
         document.getElementById('pdfPageBody').innerHTML =
           '<p class="text-muted text-center py-3">ไม่พบภาพ PDF ในระบบ</p>';

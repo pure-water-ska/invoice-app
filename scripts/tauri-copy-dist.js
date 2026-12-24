@@ -15,7 +15,7 @@ const DIST = path.join(ROOT, 'dist');
 // Directories / patterns to skip entirely
 const SKIP_DIRS = new Set([
   'node_modules', 'src-tauri', 'dist', '.git', '.claude',
-  'scripts', 'icons',
+  'scripts', 'icons', 'cloudflare-worker',
 ]);
 
 // File-name prefixes/patterns to skip

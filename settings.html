@@ -701,6 +701,46 @@
       </div>
     </div>
 
+    <!-- ── Cloudflare R2 Storage (Phase 3) ────────────────────────────────── -->
+    <div class="card mb-4 admin-only" id="r2Card">
+      <div class="card-header bg-primary text-white fw-semibold py-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <span><i class="bi bi-cloud-check me-1"></i>Cloudflare R2 — พื้นที่เก็บรูปภาพและไฟล์ PDF</span>
+        <span class="badge bg-white text-primary" id="r2OrgBadge">org: —</span>
+      </div>
+      <div class="card-body">
+        <div class="row g-2 mb-3 text-center">
+          <div class="col-4">
+            <div class="border rounded p-2">
+              <div class="fw-bold" id="r2StatusText">⏳ รอเชื่อมต่อ</div>
+              <div class="small text-muted">APAC · ฟรี 10 GB</div>
+            </div>
+          </div>
+          <div class="col-4">
+            <div class="border rounded p-2">
+              <div class="fs-5 fw-bold text-primary" id="r2FileCount">—</div>
+              <div class="small text-muted">ไฟล์ทั้งหมด (D1)</div>
+            </div>
+          </div>
+          <div class="col-4">
+            <div class="border rounded p-2">
+              <div class="fs-5 fw-bold text-success" id="r2TotalSize">—</div>
+              <div class="small text-muted" id="r2QuotaPct">โควต้าฟรี 10 GB</div>
+            </div>
+          </div>
+        </div>
+        <div id="r2KindPills" class="d-flex flex-wrap gap-1 mb-3"></div>
+        <div id="r2Msg" class="alert d-none small py-2 mb-2"></div>
+        <div class="d-flex flex-wrap gap-2">
+          <button class="btn btn-outline-primary btn-sm" id="btnR2Refresh" onclick="refreshR2Stats()">
+            <i class="bi bi-arrow-clockwise me-1"></i>รีเฟรชสถิติ
+          </button>
+          <button class="btn btn-outline-secondary btn-sm" id="btnR2Test" onclick="testR2Connection()">
+            <i class="bi bi-lightning-charge me-1"></i>ทดสอบเชื่อมต่อ
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- ── Sync Status (เครื่อง ↔ Server) ──────────────────────────────────── -->
     <div class="card mb-4 admin-only">
       <div class="card-header bg-secondary text-white fw-semibold py-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
@@ -1011,8 +1051,8 @@
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
-<script src="utils.js?v=1.0.275"></script><script src="db.js?v=1.0.275"></script><script src="auth.js?v=1.0.275"></script><script src="nav.js?v=1.0.275"></script><script src="idb.js?v=1.0.275"></script><script src="image-store.js?v=1.0.163"></script>
-<script src="settings.js?v=1.0.275"></script>
+<script src="utils.js?v=1.0.276"></script><script src="db.js?v=1.0.276"></script><script src="auth.js?v=1.0.276"></script><script src="nav.js?v=1.0.276"></script><script src="idb.js?v=1.0.276"></script><script src="image-store.js?v=1.0.276"></script>
+<script src="settings.js?v=1.0.276"></script>
 <script>Nav.render('settings');</script>
 </body>
 </html>
