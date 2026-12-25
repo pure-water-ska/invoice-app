@@ -166,7 +166,7 @@ const LZString = (function () {
 
 const APP_VERSION = {
   version: '1.0.279',
-  date: '2026-12-25T11:13:35.896Z',
+  date: '2026-12-25T11:25:00.621Z',
   label: 'v1.0.279 (25 ธ.ค. 2569)',
 };
 
@@ -559,6 +559,16 @@ const Utils = {
       }
     } catch (e) {}
     return Promise.resolve(window.confirm(message));
+  },
+
+  alert(message, title = 'แจ้งเตือน') {
+    try {
+      if (window.IS_TAURI && window.__TAURI__ && window.__TAURI__.dialog && typeof window.__TAURI__.dialog.message === 'function') {
+        return window.__TAURI__.dialog.message(message, { title, type: 'warning' });
+      }
+    } catch (e) {}
+    window.alert(message);
+    return Promise.resolve();
   },
 
   // Notifications: warning & error stay as an in-context inline bar (more

@@ -495,10 +495,8 @@ audit and is reversible.
   `DB.getCapCurrentStock()` excludes them — stock is restored immediately. Restoring
   the invoice calls `DB.restoreCapDeductionsByInvoice(invNum)`, which un-flags the
   *exact original* records rather than recomputing from the current product↔color
-  mapping (which may have drifted since). **`cap-stock.html`'s "Sync จากใบกำกับ" tool
-  does NOT currently filter out cancelled invoices** — running it while any invoice is
-  voided will resurrect that invoice's deduction and undo the stock restoration. Not
-  yet fixed; filter `DB.getInvoices()` by `!inv.cancelled` there if you touch it.
+  mapping (which may have drifted since). `cap-stock.html`'s "Sync จากใบกำกับ" tool
+  filters `DB.getInvoices()` by `!inv.cancelled` so voided invoices are not re-deducted.
 - **Revenue/balance exclusion:** cancelled invoices are excluded from
   `DB.getCustomerBalance()`, dashboard stats, and reports revenue sums (`!inv.cancelled`
   filter) but **stay visible** in list views with a ยกเลิก badge — this is a pattern to

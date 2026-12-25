@@ -250,8 +250,17 @@ const Auth = {
     const s = this.require();
     if (!s) return null;
     if (!this.can(key)) {
-      alert('คุณไม่มีสิทธิ์เข้าถึงหน้านี้');
-      window.location.href = 'dashboard.html';
+      const goDashboard = () => { window.location.href = 'dashboard.html'; };
+      if (window.IS_TAURI && window.__TAURI__ && window.__TAURI__.dialog && typeof window.__TAURI__.dialog.message === 'function') {
+        // On Tauri, native dialog.message() is async — wait for the user to dismiss it
+        // before navigating away so the message is not swallowed by an immediate redirect.
+        Promise.resolve(window.__TAURI__.dialog.message('คุณไม่มีสิทธิ์เข้าถึงหน้านี้', { title: 'ไม่มีสิทธิ์เข้าถึง', type: 'warning' }))
+          .catch(() => {})
+          .finally(goDashboard);
+      } else {
+        alert('คุณไม่มีสิทธิ์เข้าถึงหน้านี้');
+        goDashboard();
+      }
       return null;
     }
     return s;

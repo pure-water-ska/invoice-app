@@ -322,7 +322,9 @@ const DB = {
         else Sync._enqueue(key, val);
       } else if (key === 'wt_invoices' || key === 'wt_payments') {
         // Sync not loaded yet — log to error log so it appears in Settings → Troubleshoot
-        try { this.logError(new Error('[Sync] window.Sync undefined at _set — push dropped for ' + key), 'db._set'); } catch {}
+        try {
+          this.logError('SYNC-UNDEFINED', `[Sync] window.Sync undefined at _set — push dropped for ${key}`, { key, source: 'db._set' });
+        } catch {}
       }
       return;
     }
@@ -347,13 +349,31 @@ const DB = {
           writeToIdb = true;
           this._persistIdbKeys();
           this._notifyIdbOverflow(key);
-          // Record in error log (plain write, avoids re-entering _set)
+          // Record in error log without re-entering _set() or writing back to full localStorage.
+          // Read via _get() so LZString-compressed or IDB-backed wt_errors is decoded properly,
+          // use the standard logError() schema (timestamp/id/page/user/detail), and persist to IDB.
           try {
-            const raw  = localStorage.getItem(this.K.ERRORS);
-            const errs = raw ? JSON.parse(raw) : [];
-            errs.unshift({ type: 'IDB_OVERFLOW', message: `localStorage full — ${key} moved to IndexedDB`, ts: new Date().toISOString() });
+            const errs = Array.isArray(this._get(this.K.ERRORS)) ? this._get(this.K.ERRORS).slice() : [];
+            errs.unshift({
+              id:        Date.now().toString(36),
+              timestamp: new Date().toISOString(),
+              type:      'IDB_OVERFLOW',
+              message:   `localStorage full — ${key} moved to IndexedDB`,
+              page:      typeof window !== 'undefined' && window.location ? window.location.pathname.split('/').pop() : '',
+              user:      (() => { try { const s = JSON.parse(sessionStorage.getItem('wt_session')); return s ? s.username : 'guest'; } catch { return 'guest'; } })(),
+              detail:    { key },
+            });
             if (errs.length > 200) errs.length = 200;
-            localStorage.setItem(this.K.ERRORS, JSON.stringify(errs));
+            this._cache[this.K.ERRORS] = errs;
+            if (typeof IDB !== 'undefined' && IDB.data && typeof IDB.data.set === 'function') {
+              this._idbKeys.add(this.K.ERRORS);
+              this._persistIdbKeys();
+              IDB.data.set(this.K.ERRORS, errs).catch(() => {});
+            } else {
+              const eJson = JSON.stringify(errs);
+              const eStored = (typeof LZString !== 'undefined') ? LZString.compressToUTF16(eJson) : eJson;
+              localStorage.setItem(this.K.ERRORS, eStored);
+            }
           } catch {}
         } else {
           throw e;   // unexpected error — let it surface normally
