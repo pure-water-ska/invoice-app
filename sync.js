@@ -20,6 +20,7 @@ var Sync = {
   _skipInitialMs: 800,        // ms to ignore incoming snapshots (= our own writes)
   _ignoreUntil:   {},         // { [lsKey]: epoch ms } — per-key ignore window
   _pendingLsKey:  'wt_sync_pending',
+  _pendingDeletesKey: 'wt_sync_pending_deletes', // durable queue for explicit Firestore doc deletes (invoice edit / delete)
   _lastSyncKey:   'wt_sync_lastAt',
   _lastPulledKey: 'wt_sync_lastPulledAt', // set at end of every successful _pullAll(); used for delta optimisation
   _tombstoneKey:  'wt_sync_tombstones',  // persists deleted IDs across page loads
@@ -1054,16 +1055,45 @@ var Sync = {
     for (const k in this._pushDebounce)  if (this._pushDebounce[k] != null) n++;
     for (const k in this._docDebounce)   if (this._docDebounce[k] != null) n++;
     if (window.PricingSync && PricingSync._flushing) n++;   // price changes being sent right now
+    if (this._flushingDeletes) n++;                         // explicit doc deletes being sent right now
     return n;
   },
   // Pending uploads kept OUTSIDE wt_sync_pending — price changes queue in their own store
-  // (pricing-grouped-sync.js, v1.0.234). One entry shaped like a queue entry, so the bar
-  // can count, list, explain and retry them alongside everything else.
+  // (pricing-grouped-sync.js, v1.0.234) and explicit Firestore doc deletes queue in
+  // wt_sync_pending_deletes. Shaped like queue entries so the bar can count, list,
+  // explain and retry them alongside everything else.
   _extraPending() {
+    const out = [];
     try {
       const s = window.PricingSync && typeof PricingSync.pendingSummary === 'function' && PricingSync.pendingSummary();
-      return s ? [s] : [];
-    } catch { return []; }
+      if (s) out.push(s);
+    } catch {}
+    try {
+      if (typeof this._getPendingDeletes === 'function') {
+        const pd = this._getPendingDeletes();
+        if (pd.length) {
+          let oldest = Infinity, newest = 0, reason = null;
+          for (const item of pd) {
+            if (!item) continue;
+            const s = item.since || item.ts || 0;
+            if (s && s < oldest) oldest = s;
+            if ((item.ts || 0) > newest) newest = item.ts || 0;
+            if (item.reason && (!reason || (item.reason.kind === 'error' && reason.kind !== 'error'))) {
+              reason = item.reason;
+            }
+          }
+          out.push({
+            key: 'wt_pending_deletes',
+            count: pd.length,
+            since: oldest < Infinity ? oldest : newest,
+            ts: newest,
+            reason,
+            flushing: !!this._flushingDeletes,
+          });
+        }
+      }
+    } catch {}
+    return out;
   },
   _queuedCount() {
     let n = 0;
@@ -2613,6 +2643,154 @@ var Sync = {
     try { return JSON.parse(localStorage.getItem(this._pendingLsKey)) || []; } catch { return []; }
   },
 
+  // ── Durable explicit-delete queue ─────────────────────────────────────────
+  // Persists explicit Firestore doc deletions (e.g. superseded pre-edit invoice
+  // pages from invoice-create.html or manual deletes from invoices.html) whenever
+  // the client is offline, Sync is not yet ready, or batch.commit() fails.
+  // Flushed in _flushQueueNow() BEFORE _pullAll(), on reconnect (_flushQueue()),
+  // and on logout/manual retry (flushNow()), preventing stale pre-edit pages from
+  // resurrecting after _tombstoneTTL (30 min) expires.
+  _getPendingDeletes() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(this._pendingDeletesKey || 'wt_sync_pending_deletes') || '[]');
+      return Array.isArray(arr) ? arr.filter(e => e && e.colName && e.id) : [];
+    } catch { return []; }
+  },
+
+  _savePendingDeletes(list) {
+    const k = this._pendingDeletesKey || 'wt_sync_pending_deletes';
+    try {
+      if (!list || !list.length) localStorage.removeItem(k);
+      else localStorage.setItem(k, JSON.stringify(list));
+    } catch {}
+  },
+
+  enqueueDeletes(colName, ids, meta) {
+    const cleanIds = Array.from(new Set((Array.isArray(ids) ? ids : []).filter(Boolean)));
+    if (!colName || !cleanIds.length) return 0;
+    const list = this._getPendingDeletes();
+    const now = Date.now();
+    const m = meta || {};
+    const incomingReason = m.reason
+      ? Object.assign({ at: new Date(now).toISOString() }, m.reason)
+      : { kind: this._online ? 'not-ready' : 'offline', at: new Date(now).toISOString() };
+
+    for (const id of cleanIds) {
+      const idx = list.findIndex(e => e.colName === colName && e.id === id);
+      const prev = idx >= 0 ? list[idx] : null;
+      let why = incomingReason;
+      if (incomingReason && incomingReason.kind !== 'error' && prev && prev.reason && prev.reason.kind === 'error') {
+        why = prev.reason;
+      }
+      const entry = {
+        colName,
+        id,
+        invoiceNumber: m.invoiceNumber || (prev && prev.invoiceNumber) || '',
+        ts: now,
+        since: (prev && (prev.since || prev.ts)) || now,
+        reason: why,
+        attempts: (prev && prev.attempts) || 0,
+      };
+      if (idx >= 0) list[idx] = entry;
+      else list.push(entry);
+    }
+
+    this._savePendingDeletes(list);
+    try { if (typeof this._addTombstones === 'function') this._addTombstones(colName, cleanIds); } catch {}
+    try { if (typeof this._badge === 'function') this._badge('pending'); } catch {}
+    try { if (typeof this._emitUploadState === 'function') this._emitUploadState(); } catch {}
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof window !== 'undefined' && 'SyncManager' in window) {
+      try {
+        navigator.serviceWorker.ready
+          .then(reg => reg.sync.register('sync-pending-writes'))
+          .catch(e => console.warn('[Sync] Background Sync register failed:', e.message));
+      } catch {}
+    }
+    return list.length;
+  },
+
+  async _flushPendingDeletes() {
+    const initial = this._getPendingDeletes();
+    if (!initial.length) return { flushed: 0, remaining: 0 };
+    if (!this._online || !this._db) return { flushed: 0, remaining: initial.length };
+    if (this._flushingDeletes) return { flushed: 0, remaining: initial.length, busy: true };
+
+    this._flushingDeletes = true;
+    try { if (typeof this._emitUploadState === 'function') this._emitUploadState(); } catch {}
+
+    let flushed = 0;
+    try {
+      const byCol = new Map();
+      for (const item of initial) {
+        if (!byCol.has(item.colName)) byCol.set(item.colName, []);
+        byCol.get(item.colName).push(item);
+      }
+
+      const CHUNK = 200;
+      for (const [colName, entries] of byCol.entries()) {
+        const allColIds = entries.map(e => e.id);
+        // Refresh tombstones before deleting so even if _tombstoneTTL expired while
+        // offline, the docs stay suppressed across _pullAll() and other devices.
+        try { if (typeof this._addTombstones === 'function') this._addTombstones(colName, allColIds); } catch {}
+
+        const col = this._orgRef().collection(colName);
+        for (let i = 0; i < entries.length; i += CHUNK) {
+          const chunk = entries.slice(i, i + CHUNK);
+          const chunkIds = chunk.map(e => e.id);
+          const batch = this._db.batch();
+          chunkIds.forEach(id => batch.delete(col.doc(id)));
+          try {
+            await batch.commit();
+            flushed += chunkIds.length;
+
+            // Remove committed IDs from persisted queue immediately so a later chunk
+            // failure never re-queues already-deleted docs.
+            const doneSet = new Set(chunkIds);
+            const cur = this._getPendingDeletes().filter(e => !(e.colName === colName && doneSet.has(e.id)));
+            this._savePendingDeletes(cur);
+
+            // Keep local sync metadata aligned with server deletions.
+            if (this._serverIds && this._serverIds[colName]) {
+              chunkIds.forEach(id => this._serverIds[colName].delete(id));
+              if (typeof this._saveServerIds === 'function') this._saveServerIds(colName);
+            }
+            if (this._lastSyncedRecs && this._lastSyncedRecs[colName]) {
+              chunkIds.forEach(id => this._lastSyncedRecs[colName].delete(id));
+            }
+            if (typeof this.countWrite === 'function') {
+              this.countWrite(colName + ':edit-delete', chunkIds.length);
+            }
+          } catch (e) {
+            console.warn('[Sync] pending delete flush error:', colName, e && e.message ? e.message : e);
+            const why = typeof this._reasonFromError === 'function'
+              ? this._reasonFromError(e)
+              : { kind: 'error', code: String((e && e.code) || ''), message: String((e && e.message) || e || ''), at: new Date(Date.now()).toISOString() };
+            const failedIds = new Set(entries.slice(i).map(x => x.id));
+            const cur = this._getPendingDeletes().map(item => {
+              if (item.colName === colName && failedIds.has(item.id)) {
+                return Object.assign({}, item, { reason: why, attempts: (item.attempts || 0) + 1 });
+              }
+              return item;
+            });
+            this._savePendingDeletes(cur);
+            try {
+              if (typeof DB !== 'undefined' && DB.logError) {
+                DB.logError('SYNC-DELETE-FLUSH-FAIL',
+                  '[' + ((typeof APP_VERSION !== 'undefined' && APP_VERSION.version) || '?') + '] ' + colName + ': ' + ((e && e.code) || '') + ' ' + ((e && e.message) || e),
+                  { colName, ids: Array.from(failedIds) });
+              }
+            } catch {}
+            return { flushed, remaining: cur.length, error: e };
+          }
+        }
+      }
+      return { flushed, remaining: this._getPendingDeletes().length };
+    } finally {
+      this._flushingDeletes = false;
+      try { if (typeof this._emitUploadState === 'function') this._emitUploadState(); } catch {}
+    }
+  },
+
   // ── Pending-upload details (the blue bar's รายละเอียด button, v1.0.231) ──────────
   // Users saw "ค้างอัปโหลด N รายการ" with no way to learn what was waiting or why. Every
   // queued entry now carries its reason; these helpers explain it in Thai and offer a
@@ -2649,6 +2827,7 @@ var Sync = {
     wt_transfer_accounts: 'บัญชีรับโอน', wt_returns: 'รายการคืน', wt_versions: 'บันทึกเวอร์ชัน',
     wt_pay_methods: 'วิธีชำระเงิน', wt_cap_colors: 'สีฝาขวด', wt_cap_receipts: 'รับฝาขวด',
     wt_cap_deductions: 'ตัดฝาขวด', wt_price_history: 'ประวัติราคา', wt_inv_counter: 'เลขที่ใบกำกับ',
+    wt_pending_deletes: 'เก็บกวาดหน้าเก่าใบกำกับ',
   },
   _uploadKeyName(k) { return this._UPLOAD_KEY_NAMES[k] || String(k || '').replace(/^wt_/, ''); },
 
@@ -2828,6 +3007,9 @@ var Sync = {
   // Flush queue without requiring this.ready — used during init before ready is set
   async _flushQueueNow() {
     if (!this._online) return;
+    if (typeof this._flushPendingDeletes === 'function') {
+      await this._flushPendingDeletes();
+    }
     const q = this._getQueue();
     if (!q.length) return;
     console.log(`[Sync] Pre-flush: ${q.length} queued writes`);
@@ -2852,8 +3034,19 @@ var Sync = {
 
   async _flushQueue() {
     if (!this.ready || !this._online) return;
+    let flushedDeletes = false;
+    if (typeof this._flushPendingDeletes === 'function') {
+      const delRes = await this._flushPendingDeletes();
+      if (delRes && delRes.flushed > 0) flushedDeletes = true;
+    }
     const q = this._getQueue();
-    if (!q.length) return;
+    if (!q.length) {
+      if (flushedDeletes && !(typeof this._getPendingDeletes === 'function' && this._getPendingDeletes().length)) {
+        this._badge('online');
+        this._emitUploadState();
+      }
+      return;
+    }
     console.log(`[Sync] Flushing ${q.length} queued writes`);
     for (const { key, val } of q) {
       try {
@@ -2902,6 +3095,7 @@ var Sync = {
     const timeout = (ms) => new Promise(r => setTimeout(r, ms));
     try { await Promise.race([Promise.all(writes), timeout(8000)]); } catch {}
     try { if (this.ready && this._online) await Promise.race([this._flushQueue(), timeout(5000)]); } catch {}
+    try { if (this.ready && this._online && typeof this._flushPendingDeletes === 'function') await Promise.race([this._flushPendingDeletes(), timeout(5000)]); } catch {}
     // price changes live in their own durable queue (pricing-grouped-sync.js)
     try { if (window.PricingSync && PricingSync._flushPending) await Promise.race([PricingSync._flushPending(), timeout(5000)]); } catch {}
     this._emitUploadState();
