@@ -1945,7 +1945,16 @@ const DB = {
       // device-local (never synced) and tiny, so keep it in localStorage and protect
       // it from the wipe. This avoids the HDD-load/cache-poison timing that left it
       // blank after restart (the "PC name gone on restart" bug).
-      const _keep = new Set(['wt_last_user', 'wt_restore_pending', 'wt_sync_pending', 'wt_sync_tombstones', 'wt_sync_sids', 'wt_device_label', 'wt_sync_delta_ts']);
+      // Also keep device-local settings & durable queues:
+      //   wt_pc_mirror_cfg        — PC Mirror destination folder, cursor & auto-daily toggle
+      //   wt_sync_pending_deletes — durable queue for offline/failed explicit Firestore deletes
+      //   wt_toast_muted          — per-device notification popup mute toggle
+      //   wt_dark_mode            — per-device dark theme toggle
+      const _keep = new Set([
+        'wt_last_user', 'wt_restore_pending', 'wt_sync_pending', 'wt_sync_pending_deletes',
+        'wt_sync_tombstones', 'wt_sync_sids', 'wt_device_label', 'wt_sync_delta_ts',
+        'wt_pc_mirror_cfg', 'wt_toast_muted', 'wt_dark_mode',
+      ]);
       const _allLs = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);

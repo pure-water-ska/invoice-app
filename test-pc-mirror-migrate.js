@@ -260,6 +260,13 @@ const read = f => fs.readFileSync(path.join(__dirname, f), 'utf8');
     const fsCfg = tauriConf.tauri.allowlist.fs || {};
     t('Tauri fs.scope allows user-selected drives (e.g. E:\\) without enabling removeFile',
       Array.isArray(fsCfg.scope) && fsCfg.scope.includes('**') && !fsCfg.removeFile && fsCfg.all !== true);
+    const dbSrc = read('db.js');
+    const keepMatch = /const _keep = new Set\(\[([\s\S]*?)\]\);/.exec(dbSrc);
+    const keepStr = keepMatch ? keepMatch[1] : '';
+    t('db.js Tauri _keep preserves wt_pc_mirror_cfg, wt_sync_pending_deletes, and wt_toast_muted',
+      keepStr.includes("'wt_pc_mirror_cfg'") &&
+      keepStr.includes("'wt_sync_pending_deletes'") &&
+      keepStr.includes("'wt_toast_muted'"));
   }
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
