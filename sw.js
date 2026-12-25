@@ -109,6 +109,7 @@ self.addEventListener('fetch', (event) => {
                            url.pathname.endsWith('/connection-status.js') ||
                            url.pathname.endsWith('/image-store.js') ||
                            url.pathname.endsWith('/pc-mirror.js') ||
+                           url.pathname.endsWith('/cloud-logs.js') ||
                            url.pathname.endsWith('/idb.js') ||
                            url.pathname.endsWith('/settings.js');
 

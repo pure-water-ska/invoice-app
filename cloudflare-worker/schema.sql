@@ -22,3 +22,25 @@ CREATE TABLE IF NOT EXISTS files (
 
 CREATE INDEX IF NOT EXISTS idx_files_org_updated ON files (org_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_files_org_invoice ON files (org_id, invoice_number);
+
+
+-- All-device activity, login, and error logs for Admin online viewing (180-day retention).
+CREATE TABLE IF NOT EXISTS device_logs (
+  org_id      TEXT    NOT NULL,
+  id          TEXT    NOT NULL,
+  kind        TEXT    NOT NULL,
+  device_id   TEXT    NOT NULL DEFAULT '',
+  device_name TEXT    NOT NULL DEFAULT '',
+  user_id     TEXT    NOT NULL DEFAULT '',
+  username    TEXT    NOT NULL DEFAULT '',
+  action      TEXT    NOT NULL DEFAULT '',
+  page        TEXT    NOT NULL DEFAULT '',
+  message     TEXT    NOT NULL DEFAULT '',
+  detail_json TEXT    NOT NULL DEFAULT '{}',
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (org_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_logs_org_created ON device_logs (org_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_logs_org_kind_created ON device_logs (org_id, kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_logs_org_device_created ON device_logs (org_id, device_name, created_at DESC);

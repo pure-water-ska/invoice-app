@@ -269,6 +269,7 @@
                 loadScript('./pricing-grouped-sync.js', null, function(){});
                 loadScript('./user-sync.js', null, function(){});
               }, function(){});
+              if (!window.CloudLogs) loadScript('./cloud-logs.js', null, function(){});
             }
             loadScript('./connection-status.js', function() {
               loadScript('./sync.js', afterSync, function() { onSDKError('sync.js'); });

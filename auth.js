@@ -162,10 +162,17 @@ const Auth = {
       try { if (window.firebase && firebase.apps.length && typeof firebase.auth === 'function') firebase.auth().signOut(); } catch {}
       window.location.href = 'index.html';
     };
-    // Flush pending Firestore uploads BEFORE clearing the session guard / navigating.
-    // flushNow() is time-boxed so logout can never hang.
+    // Flush pending Firestore uploads + CloudLogs (D1) BEFORE clearing session / navigating.
+    // Both are time-boxed so logout can never hang.
+    const flushes = [];
     if (window.Sync && typeof Sync.flushNow === 'function') {
-      Sync.flushNow().then(finish, finish);
+      flushes.push(Sync.flushNow().catch(() => {}));
+    }
+    if (window.CloudLogs && typeof CloudLogs.flush === 'function') {
+      flushes.push(Promise.race([CloudLogs.flush().catch(() => {}), new Promise(r => setTimeout(r, 2500))]));
+    }
+    if (flushes.length) {
+      Promise.all(flushes).then(finish, finish);
     } else {
       finish();
     }

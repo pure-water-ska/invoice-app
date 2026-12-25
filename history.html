@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="./vendor/bootstrap.min.css">
 <link rel="stylesheet" href="./vendor/bootstrap-icons.min.css">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.0.283">
+<link rel="stylesheet" href="style.css?v=1.0.284">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.css">
 </head>
 <body>
@@ -24,6 +24,7 @@
     <li class="nav-item"><a class="nav-link active" href="#" onclick="switchTab('activity',this)"><i class="bi bi-list-ul me-1"></i>ประวัติการทำรายการ</a></li>
     <li class="nav-item"><a class="nav-link" href="#" onclick="switchTab('login',this)"><i class="bi bi-box-arrow-in-right me-1"></i>ประวัติการ Login</a></li>
     <li class="nav-item"><a class="nav-link" href="#" onclick="switchTab('notif',this)"><i class="bi bi-bell me-1"></i>แจ้งเตือน</a></li>
+    <li class="nav-item d-none" id="tabBtnCloudWrap"><a class="nav-link" href="#" onclick="switchTab('cloud',this)"><i class="bi bi-cloud-check me-1 text-primary"></i>ออนไลน์ทุกเครื่อง</a></li>
   </ul>
 
   <!-- Filters -->
@@ -57,6 +58,11 @@
             <option value="">— ทุกผลลัพธ์ —</option>
             <option value="true">สำเร็จ</option>
             <option value="false">ล้มเหลว</option>
+          </select>
+        </div>
+        <div class="col-6 col-md-2 d-none" id="cloudFilterExt">
+          <select id="filterCloudDevice" class="form-select form-select-sm">
+            <option value="">— ทุกเครื่อง —</option>
           </select>
         </div>
         <div class="col-6 col-md-2">
@@ -138,11 +144,55 @@
       </div>
     </div>
   </div>
+
+  <!-- Admin All-Devices Online Logs (Cloudflare D1) -->
+  <div id="tabCloud" style="display:none">
+    <div class="card">
+      <div class="card-header bg-white d-flex justify-content-between align-items-center py-2 flex-wrap gap-2">
+        <span class="fw-semibold"><i class="bi bi-cloud-check me-1 text-primary"></i>Log รวมทุกเครื่อง (Cloudflare D1 · เก็บ 180 วัน)</span>
+        <div class="d-flex flex-wrap align-items-center gap-2">
+          <div class="btn-group btn-group-sm" role="group">
+            <button type="button" class="btn btn-primary"           id="clKindAll"      onclick="setCloudKind('',this)">ทั้งหมด</button>
+            <button type="button" class="btn btn-outline-secondary" id="clKindActivity" onclick="setCloudKind('activity',this)">รายการ</button>
+            <button type="button" class="btn btn-outline-secondary" id="clKindLogin"    onclick="setCloudKind('login',this)">Login</button>
+            <button type="button" class="btn btn-outline-secondary" id="clKindError"    onclick="setCloudKind('error',this)">Error</button>
+          </div>
+          <button type="button" class="btn btn-outline-primary btn-sm" id="btnCloudRefresh" onclick="loadCloudLogs(false)">
+            <i class="bi bi-arrow-clockwise me-1"></i>รีเฟรช
+          </button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="btnCloudExport" onclick="exportCloudLogs()">
+            <i class="bi bi-download me-1"></i>Export JSON
+          </button>
+          <span class="badge bg-secondary" id="cloudCount">0 รายการ</span>
+        </div>
+      </div>
+      <div id="cloudStatusAlert" class="alert alert-danger d-none small m-2 py-2"></div>
+      <div class="table-responsive">
+        <table class="table table-hover table-sm mb-0">
+          <thead><tr>
+            <th>#</th><th>วันที่/เวลา</th><th>เครื่อง</th><th>ประเภท</th><th>ผู้ใช้</th><th>รายการ / ข้อความ</th><th>รายละเอียด</th>
+          </tr></thead>
+          <tbody id="cloudTable"><tr><td colspan="7" class="text-center text-muted py-4">กดรีเฟรชเพื่อโหลด Log ออนไลน์จากทุกเครื่อง</td></tr></tbody>
+        </table>
+      </div>
+      <div class="card-footer bg-white d-flex flex-wrap justify-content-between align-items-center gap-2 small py-2">
+        <div class="text-muted">
+          เครื่องนี้: <span id="cloudPendingInfo" class="fw-semibold">—</span> · ใช้ 0 โควต้า Firestore
+          <button type="button" class="btn btn-link btn-sm p-0 ms-2 text-decoration-none" id="btnCloudPushLocal" onclick="pushLocalLogsToCloud()">
+            <i class="bi bi-cloud-upload me-1"></i>ส่ง log เครื่องนี้ตอนนี้
+          </button>
+        </div>
+        <button type="button" class="btn btn-outline-primary btn-sm d-none" id="btnCloudMore" onclick="loadCloudLogs(true)">
+          <i class="bi bi-plus-circle me-1"></i>โหลดเพิ่ม
+        </button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
-<script src="utils.js?v=1.0.283"></script><script src="db.js?v=1.0.283"></script><script src="auth.js?v=1.0.283"></script><script src="nav.js?v=1.0.283"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.284"></script><script src="db.js?v=1.0.284"></script><script src="auth.js?v=1.0.284"></script><script src="cloud-logs.js?v=1.0.284"></script><script src="nav.js?v=1.0.284"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.require();
 DB.init();
@@ -188,10 +238,16 @@ window.addEventListener('sync:updated', (e) => {
 window.addEventListener('sync:pulled', render);
 
 window.addEventListener('DOMContentLoaded', () => {
-  ['filterUser','searchText','filterRows','filterAction','filterSuccess'].forEach(id => {
-    document.getElementById(id).addEventListener('input', Utils.debounce(renderCurrent, 200));
-    document.getElementById(id).addEventListener('change', renderCurrent);
+  ['filterUser','searchText','filterRows','filterAction','filterSuccess','filterCloudDevice'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', Utils.debounce(renderCurrent, 250));
+    el.addEventListener('change', renderCurrent);
   });
+  if (Auth.isAdmin()) {
+    const wrap = document.getElementById('tabBtnCloudWrap');
+    if (wrap) wrap.classList.remove('d-none');
+  }
   BEDate.byId('filterFrom', { onChange: renderCurrent });
   BEDate.byId('filterTo',   { onChange: renderCurrent });
   DB.ready.then(() => {
@@ -213,21 +269,26 @@ function switchTab(tab, el) {
   document.getElementById('tabActivity').style.display = tab === 'activity' ? '' : 'none';
   document.getElementById('tabLogin').style.display = tab === 'login' ? '' : 'none';
   document.getElementById('tabNotif').style.display = tab === 'notif' ? '' : 'none';
+  const tc = document.getElementById('tabCloud');
+  if (tc) tc.style.display = tab === 'cloud' ? '' : 'none';
   // Show/hide tab-specific filters
   document.getElementById('activityFilterExt').classList.toggle('d-none', tab !== 'activity');
   document.getElementById('loginFilterExt').classList.toggle('d-none', tab !== 'login');
+  const cf = document.getElementById('cloudFilterExt');
+  if (cf) cf.classList.toggle('d-none', tab !== 'cloud');
   renderCurrent();
   return false;
 }
 
 function renderCurrent() {
-  if (currentTab === 'notif') renderNotifications();
+  if (currentTab === 'cloud') loadCloudLogs(false);
+  else if (currentTab === 'notif') renderNotifications();
   else if (currentTab === 'login') renderLogin();
   else renderActivity();
 }
 
 function clearFilters() {
-  ['filterUser','searchText','filterAction','filterSuccess'].forEach(id => {
+  ['filterUser','searchText','filterAction','filterSuccess','filterCloudDevice'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.value = '';
   });
@@ -455,6 +516,164 @@ function renderLogin() {
       </td>
     </tr>`;
   }).join('');
+}
+
+// ── Admin All-Devices Online Logs (Cloudflare D1) ───────────────────────────
+let _cloudKind = '';
+let _cloudRows = [];
+let _cloudNextBeforeTs = 0;
+let _cloudHasMore = false;
+
+function _escCloud(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function setCloudKind(kind, btn) {
+  _cloudKind = kind || '';
+  ['clKindAll', 'clKindActivity', 'clKindLogin', 'clKindError'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) { b.classList.remove('btn-primary'); b.classList.add('btn-outline-secondary'); }
+  });
+  if (btn) { btn.classList.remove('btn-outline-secondary'); btn.classList.add('btn-primary'); }
+  loadCloudLogs(false);
+}
+
+function _updateCloudPendingInfo() {
+  const el = document.getElementById('cloudPendingInfo');
+  if (!el) return;
+  const n = (window.CloudLogs && typeof CloudLogs.pendingCount === 'function') ? CloudLogs.pendingCount() : 0;
+  el.textContent = n > 0 ? `รอส่ง ${n} รายการ` : 'ส่งขึ้น D1 แล้ว (0 รอส่ง)';
+  el.className = n > 0 ? 'fw-semibold text-warning' : 'fw-semibold text-success';
+}
+
+function _renderCloudTable() {
+  const tbody = document.getElementById('cloudTable');
+  const cnt   = document.getElementById('cloudCount');
+  const more  = document.getElementById('btnCloudMore');
+  if (cnt) cnt.textContent = _cloudRows.length + (_cloudHasMore ? '+ รายการ' : ' รายการ');
+  if (more) more.classList.toggle('d-none', !_cloudHasMore);
+  _updateCloudPendingInfo();
+  if (!tbody) return;
+  if (!_cloudRows.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">ไม่พบ Log ที่ตรงเงื่อนไข</td></tr>';
+    return;
+  }
+  const kindBadge = (k) => {
+    if (k === 'error') return '<span class="badge bg-danger">Error</span>';
+    if (k === 'login') return '<span class="badge bg-primary">Login</span>';
+    return '<span class="badge bg-success">รายการ</span>';
+  };
+  tbody.innerHTML = _cloudRows.map((r, i) => {
+    const tsIso = r.createdAt ? new Date(r.createdAt).toISOString() : '';
+    const mainText = r.kind === 'activity'
+      ? _escCloud(r.action)
+      : r.kind === 'error'
+        ? `<span class="badge bg-danger-subtle text-danger-emphasis me-1">${_escCloud(r.action)}</span>${_escCloud(r.message)}`
+        : `${r.action === 'login_ok' ? '<span class="badge bg-success-subtle text-success-emphasis me-1">สำเร็จ</span>' : '<span class="badge bg-danger-subtle text-danger-emphasis me-1">ล้มเหลว</span>'}${_escCloud(r.message)}`;
+    const det = r.detail && typeof r.detail === 'object' ? r.detail : {};
+    const detStr = Object.entries(det)
+      .filter(([, v]) => v != null && v !== '')
+      .map(([k, v]) => `${_escCloud(window._detailLabel ? _detailLabel(k) : k)}: ${_escCloud(window._detailVal ? _detailVal(k, v) : (typeof v === 'object' ? JSON.stringify(v) : v))}`)
+      .join(' | ');
+    const pageTag = r.page ? `<span class="text-muted small">[${_escCloud(r.page)}]</span> ` : '';
+    return `<tr>
+      <td class="text-muted">${i + 1}</td>
+      <td style="white-space:nowrap">${Utils.formatDateTimeTH(tsIso)}</td>
+      <td style="white-space:nowrap"><span class="badge bg-primary-subtle text-primary-emphasis">${_escCloud(r.deviceName || r.deviceId || '—')}</span></td>
+      <td>${kindBadge(r.kind)}</td>
+      <td style="white-space:nowrap"><span class="badge bg-light text-dark border">${_escCloud(r.username || '—')}</span></td>
+      <td class="small">${pageTag}${mainText}</td>
+      <td class="text-muted small">${detStr || '—'}</td>
+    </tr>`;
+  }).join('');
+}
+
+async function loadCloudLogs(append = false) {
+  if (!Auth.isAdmin()) return;
+  const errEl = document.getElementById('cloudStatusAlert');
+  const btn   = document.getElementById('btnCloudRefresh');
+  const tbody = document.getElementById('cloudTable');
+  if (errEl) errEl.classList.add('d-none');
+  _updateCloudPendingInfo();
+  if (!window.CloudLogs) {
+    if (errEl) { errEl.textContent = 'กำลังโหลดโมดูล CloudLogs...'; errEl.classList.remove('d-none'); }
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังโหลด...'; }
+  if (!append && tbody) {
+    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4"><span class="spinner-border spinner-border-sm me-2"></span>กำลังโหลด Log จาก Cloudflare D1...</td></tr>';
+  }
+  try {
+    const f = getFilters();
+    const devSel = document.getElementById('filterCloudDevice');
+    const selectedDev = devSel ? devSel.value : '';
+    const params = {
+      kind: _cloudKind,
+      device: selectedDev,
+      user: f.user,
+      q: f.q,
+      from: f.from ? Date.parse(f.from + 'T00:00:00') : 0,
+      to: f.to ? Date.parse(f.to + 'T23:59:59.999') : 0,
+      limit: f.limit > 0 ? Math.min(200, f.limit) : 100,
+      beforeTs: append ? _cloudNextBeforeTs : 0,
+    };
+    const res = await CloudLogs.query(params);
+    if (devSel && Array.isArray(res.devices)) {
+      const prevVal = devSel.value;
+      devSel.innerHTML = '<option value="">— ทุกเครื่อง (' + res.devices.length + ') —</option>' +
+        res.devices.map(d => `<option value="${_escCloud(d)}">${_escCloud(d)}</option>`).join('');
+      if (prevVal) devSel.value = prevVal;
+    }
+    const incoming = Array.isArray(res.logs) ? res.logs : [];
+    _cloudRows = append ? _cloudRows.concat(incoming) : incoming;
+    _cloudHasMore = !!res.hasMore;
+    _cloudNextBeforeTs = res.nextBeforeTs || 0;
+    _renderCloudTable();
+  } catch (e) {
+    if (errEl) {
+      errEl.innerHTML = '<i class="bi bi-exclamation-triangle me-1"></i>โหลด Log ออนไลน์ไม่สำเร็จ: ' + _escCloud((e && e.message) || e);
+      errEl.classList.remove('d-none');
+    }
+    if (!append && tbody) {
+      tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">ไม่สามารถโหลดข้อมูลได้</td></tr>';
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-arrow-clockwise me-1"></i>รีเฟรช'; }
+  }
+}
+
+async function pushLocalLogsToCloud() {
+  if (!window.CloudLogs) return;
+  const btn = document.getElementById('btnCloudPushLocal');
+  if (btn) btn.disabled = true;
+  try {
+    CloudLogs.seedRecentLocal(50);
+    const res = await CloudLogs.flush();
+    _updateCloudPendingInfo();
+    if (res.ok) {
+      Utils.showToast(`<i class="bi bi-cloud-check me-1"></i>ส่ง Log เครื่องนี้ขึ้น D1 แล้ว (${res.flushed} รายการ)`, 'success');
+      if (currentTab === 'cloud') loadCloudLogs(false);
+    } else {
+      Utils.showAlert('ส่ง Log ไม่สำเร็จ: ' + (res.error || 'ยังไม่พร้อม'), 'warning');
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function exportCloudLogs() {
+  if (!_cloudRows.length) { Utils.showAlert('ไม่มีรายการให้ Export', 'warning'); return; }
+  const blob = new Blob([JSON.stringify(_cloudRows, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'cloud_logs_' + new Date().toISOString().slice(0, 10) + '.json';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
 }
 </script>
 </body>

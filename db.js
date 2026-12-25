@@ -1802,7 +1802,9 @@ const DB = {
   getActivity() { return this._get(this.K.ACTIVITY); },
   logActivity(userId, username, action, details) {
     const log = this.getActivity();
-    log.unshift({ id: Utils.uuid(), userId, username, action, details: details || {}, timestamp: new Date().toISOString() });
+    const entry = { id: Utils.uuid(), userId, username, action, details: details || {}, timestamp: new Date().toISOString() };
+    log.unshift(entry);
+    try { if (typeof window !== 'undefined' && window.CloudLogs) window.CloudLogs.enqueue('activity', entry); } catch {}
     // Auto-archive entries older than 2 years
     const cutoff = new Date(); cutoff.setFullYear(cutoff.getFullYear() - 2);
     const cutoffIso = cutoff.toISOString();
@@ -1908,13 +1910,15 @@ const DB = {
   getLogins() { return this._get(this.K.LOGINS); },
   logLogin(userId, username, success, geo = {}, deviceInfo = {}) {
     const log = this.getLogins();
-    log.unshift({
+    const entry = {
       id: Utils.uuid(), userId, username, success,
       ip: geo.ip || null,
       city: geo.city || null, region: geo.region || null, country: geo.country || null,
       browser: deviceInfo.browser || null, os: deviceInfo.os || null, device: deviceInfo.device || null,
       timestamp: new Date().toISOString()
-    });
+    };
+    log.unshift(entry);
+    try { if (typeof window !== 'undefined' && window.CloudLogs) window.CloudLogs.enqueue('login', entry); } catch {}
     if (log.length > 1000) log.splice(1000);
     this._set(this.K.LOGINS, log);
   },
@@ -1953,7 +1957,7 @@ const DB = {
       const _keep = new Set([
         'wt_last_user', 'wt_restore_pending', 'wt_sync_pending', 'wt_sync_pending_deletes',
         'wt_sync_tombstones', 'wt_sync_sids', 'wt_device_label', 'wt_sync_delta_ts',
-        'wt_pc_mirror_cfg', 'wt_toast_muted', 'wt_dark_mode',
+        'wt_pc_mirror_cfg', 'wt_toast_muted', 'wt_dark_mode', 'wt_cloud_log_queue',
       ]);
       const _allLs = [];
       for (let i = 0; i < localStorage.length; i++) {
@@ -2390,15 +2394,19 @@ const DB = {
   logError(type, message, detail = {}) {
     try {
       const errors = this.getErrors();
-      errors.unshift({
-        id:        Date.now().toString(36),
+      const entry = {
+        id:        Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         timestamp: new Date().toISOString(),
         type,
         message:   String(message).slice(0, 500),
         page:      typeof window !== 'undefined' ? window.location.pathname.split('/').pop() : '',
         user:      (() => { try { const s = JSON.parse(sessionStorage.getItem('wt_session')); return s ? s.username : 'guest'; } catch { return 'guest'; } })(),
         detail
-      });
+      };
+      errors.unshift(entry);
+      if (type !== 'INV-TRACE' && typeof window !== 'undefined' && window.CloudLogs) {
+        try { window.CloudLogs.enqueue('error', entry); } catch {}
+      }
       // เก็บแค่ 200 รายการล่าสุด
       if (errors.length > 200) errors.length = 200;
       this._set(this.K.ERRORS, errors);

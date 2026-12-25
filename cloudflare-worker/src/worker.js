@@ -13,6 +13,8 @@
 //   DELETE /orgs/:orgId/files/:id
 //   GET    /orgs/:orgId/manifest[?since=0&limit=500&includeDeleted=1]
 //   GET    /orgs/:orgId/stats
+//   POST   /orgs/:orgId/logs
+//   GET    /orgs/:orgId/logs[?kind=&device=&user=&from=&to=&q=&limit=100&beforeTs=]
 
 const ALLOWED_KINDS = new Set([
   'image',        // payment slips, cheques, signed invoices
@@ -33,6 +35,9 @@ const ALLOWED_ORIGINS = new Set([
 ]);
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MiB safety cap per file
+const ALLOWED_LOG_KINDS = new Set(['activity', 'login', 'error']);
+const MAX_LOG_BATCH = 50;
+const LOG_RETENTION_MS = 180 * 86400 * 1000; // 180 days
 const JWKS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 const ORG_RE = /^[a-z0-9-]{1,32}$/;
 const ID_RE  = /^[A-Za-z0-9._-]{1,128}$/;
@@ -47,7 +52,7 @@ function corsHeaders(request) {
   const allowOrigin = ALLOWED_ORIGINS.has(origin) ? origin : 'https://pure-water-ska.github.io';
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-File-Kind, X-Invoice-Number, X-File-Name, If-None-Match',
     'Access-Control-Expose-Headers': 'ETag, Content-Length, Content-Type, X-File-Sha256, X-File-Size, X-File-Kind',
     'Access-Control-Max-Age': '86400',
@@ -406,6 +411,177 @@ async function handleStats(request, env, orgId) {
   });
 }
 
+// ── Device Logs (Cloudflare D1) ──────────────────────────────────────────────
+
+function clipStr(v, max) {
+  if (v == null) return '';
+  return String(v).replace(/\u0000/g, '').slice(0, max);
+}
+
+async function handlePostLogs(request, env, auth, orgId) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse(request, { error: 'Invalid JSON body' }, 400);
+  }
+  const items = Array.isArray(body?.logs) ? body.logs : [];
+  if (!items.length) {
+    return jsonResponse(request, { ok: true, orgId, accepted: 0 }, 200);
+  }
+  if (items.length > MAX_LOG_BATCH) {
+    return jsonResponse(request, { error: `Batch too large (max ${MAX_LOG_BATCH})` }, 400);
+  }
+
+  const now = Date.now();
+  const stmtSql =
+    `INSERT OR IGNORE INTO device_logs
+       (org_id, id, kind, device_id, device_name, user_id, username, action, page, message, detail_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+  const stmts = [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const kind = clipStr(raw.kind, 20);
+    if (!ALLOWED_LOG_KINDS.has(kind)) continue;
+    const id = clipStr(raw.id, 80);
+    if (!id || !ID_RE.test(id)) continue;
+
+    const deviceId   = clipStr(raw.deviceId || raw.device_id, 80);
+    const deviceName = clipStr(raw.deviceName || raw.device_name, 80);
+    const userId     = clipStr(raw.userId || raw.user_id, 80);
+    const username   = clipStr(raw.username, 80);
+    const action     = clipStr(raw.action, 120);
+    const page       = clipStr(raw.page, 80);
+    const message    = clipStr(raw.message, 600);
+    let detailJson   = '{}';
+    try {
+      const d = raw.detail != null ? raw.detail : raw.detail_json;
+      detailJson = typeof d === 'string' ? d.slice(0, 4000) : JSON.stringify(d || {}).slice(0, 4000);
+    } catch { detailJson = '{}'; }
+    const createdAt = Number.isFinite(Number(raw.createdAt ?? raw.created_at))
+      ? Math.max(0, Math.round(Number(raw.createdAt ?? raw.created_at)))
+      : now;
+
+    stmts.push(
+      env.FILES_DB.prepare(stmtSql).bind(
+        orgId, id, kind, deviceId, deviceName, userId, username, action, page, message, detailJson, createdAt
+      )
+    );
+  }
+
+  if (stmts.length) {
+    if (typeof env.FILES_DB.batch === 'function') {
+      await env.FILES_DB.batch(stmts);
+    } else {
+      for (const s of stmts) await s.run();
+    }
+  }
+
+  // Opportunistic 180-day retention pruning (~2% of batches, zero cron overhead)
+  if (Math.random() < 0.02) {
+    try {
+      const cutoff = now - LOG_RETENTION_MS;
+      await env.FILES_DB.prepare('DELETE FROM device_logs WHERE org_id = ? AND created_at < ?').bind(orgId, cutoff).run();
+    } catch {}
+  }
+
+  return jsonResponse(request, { ok: true, orgId, accepted: stmts.length, uploadedBy: auth.email }, 200);
+}
+
+async function handleGetLogs(request, env, orgId) {
+  const url = new URL(request.url);
+  const kind     = (url.searchParams.get('kind') || '').trim();
+  const device   = (url.searchParams.get('device') || '').trim();
+  const user     = (url.searchParams.get('user') || '').trim();
+  const q        = (url.searchParams.get('q') || '').trim();
+  const fromMs   = parseInt(url.searchParams.get('from') || '0', 10) || 0;
+  const toMs     = parseInt(url.searchParams.get('to') || '0', 10) || 0;
+  const beforeTs = parseInt(url.searchParams.get('beforeTs') || '0', 10) || 0;
+  const limit    = Math.min(200, Math.max(1, parseInt(url.searchParams.get('limit') || '100', 10) || 100));
+
+  const where = ['org_id = ?'];
+  const params = [orgId];
+
+  if (kind && ALLOWED_LOG_KINDS.has(kind)) {
+    where.push('kind = ?');
+    params.push(kind);
+  }
+  if (device) {
+    where.push('device_name = ?');
+    params.push(device);
+  }
+  if (user) {
+    where.push('username = ?');
+    params.push(user);
+  }
+  if (fromMs > 0) {
+    where.push('created_at >= ?');
+    params.push(fromMs);
+  }
+  if (toMs > 0) {
+    where.push('created_at <= ?');
+    params.push(toMs);
+  }
+  if (beforeTs > 0) {
+    where.push('created_at < ?');
+    params.push(beforeTs);
+  }
+  if (q) {
+    const like = '%' + q.slice(0, 120) + '%';
+    where.push('(username LIKE ? OR device_name LIKE ? OR action LIKE ? OR message LIKE ? OR detail_json LIKE ? OR page LIKE ?)');
+    params.push(like, like, like, like, like, like);
+  }
+  params.push(limit + 1);
+
+  const [rowsRes, devRes] = await Promise.all([
+    env.FILES_DB.prepare(
+      `SELECT id, kind, device_id, device_name, user_id, username, action, page, message, detail_json, created_at
+       FROM device_logs
+       WHERE ${where.join(' AND ')}
+       ORDER BY created_at DESC, id DESC
+       LIMIT ?`
+    ).bind(...params).all(),
+    env.FILES_DB.prepare(
+      `SELECT DISTINCT device_name FROM device_logs
+       WHERE org_id = ? AND device_name != ''
+       ORDER BY device_name ASC LIMIT 100`
+    ).bind(orgId).all(),
+  ]);
+
+  const rows = rowsRes.results || [];
+  const hasMore = rows.length > limit;
+  const items = (hasMore ? rows.slice(0, limit) : rows).map(r => {
+    let detail = {};
+    try { detail = JSON.parse(r.detail_json || '{}'); } catch { detail = {}; }
+    return {
+      id: r.id,
+      kind: r.kind,
+      deviceId: r.device_id || '',
+      deviceName: r.device_name || '',
+      userId: r.user_id || '',
+      username: r.username || '',
+      action: r.action || '',
+      page: r.page || '',
+      message: r.message || '',
+      detail,
+      createdAt: Number(r.created_at || 0),
+    };
+  });
+  const nextBeforeTs = items.length ? items[items.length - 1].createdAt : 0;
+  const devices = (devRes.results || []).map(d => d.device_name).filter(Boolean);
+
+  return jsonResponse(request, {
+    ok: true,
+    orgId,
+    count: items.length,
+    hasMore,
+    nextBeforeTs,
+    devices,
+    logs: items,
+  }, 200);
+}
+
 // ── Main Fetch Entrypoint ────────────────────────────────────────────────────
 
 export async function handleRequest(request, env, opts = {}) {
@@ -420,8 +596,8 @@ export async function handleRequest(request, env, opts = {}) {
     return jsonResponse(request, { ok: true, service: 'wt-invoice-files', version: '1.0.0' });
   }
 
-  // Match /orgs/:orgId/manifest | /orgs/:orgId/stats | /orgs/:orgId/files/:id
-  const orgMatch = /^\/orgs\/([^/]+)\/(manifest|stats|files\/([^/]+))$/.exec(path);
+  // Match /orgs/:orgId/manifest | /orgs/:orgId/stats | /orgs/:orgId/logs | /orgs/:orgId/files/:id
+  const orgMatch = /^\/orgs\/([^/]+)\/(manifest|stats|logs|files\/([^/]+))$/.exec(path);
   if (!orgMatch) {
     return jsonResponse(request, { error: 'Not found' }, 404);
   }
@@ -459,6 +635,10 @@ export async function handleRequest(request, env, opts = {}) {
     }
     if (resource === 'stats' && request.method === 'GET') {
       return await handleStats(request, env, orgId);
+    }
+    if (resource === 'logs') {
+      if (request.method === 'POST') return await handlePostLogs(request, env, auth, orgId);
+      if (request.method === 'GET')  return await handleGetLogs(request, env, orgId);
     }
     if (fileId) {
       if (request.method === 'PUT')    return await handlePutFile(request, env, auth, orgId, fileId);
