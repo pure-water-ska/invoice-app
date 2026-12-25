@@ -89,44 +89,88 @@ self.addEventListener('fetch', (event) => {
 
   if (isLocalFile) {
     const isHTML = request.destination === 'document' ||
-                   url.pathname.endsWith('.html');
+                   url.pathname.endsWith('.html') ||
+                   url.pathname.endsWith('/');
+    const bareUrl = url.search ? (url.origin + url.pathname) : null;
 
-    // nav.js, sync.js, connection-status.js, and settings.js are always fetched from
-    // network so fixes take effect immediately without requiring an SW update cycle.
-    const isNetworkOnly = isHTML ||
-                          url.pathname.endsWith('/nav.js') ||
-                          url.pathname.endsWith('/sync.js') ||
-                          url.pathname.endsWith('/customer-sync.js') ||
-                          url.pathname.endsWith('/collection-sync.js') ||
-                          url.pathname.endsWith('/product-sync.js') ||
-                          url.pathname.endsWith('/pricing-sync.js') ||
-                          url.pathname.endsWith('/pricing-grouped-sync.js') ||
-                          url.pathname.endsWith('/user-sync.js') ||
-                          url.pathname.endsWith('/db.js') ||
-                          url.pathname.endsWith('/connection-status.js') ||
-                          url.pathname.endsWith('/image-store.js') ||
-                          url.pathname.endsWith('/pc-mirror.js') ||
-                          url.pathname.endsWith('/idb.js') ||
-                          url.pathname.endsWith('/settings.js');
+    // HTML pages and core sync/app scripts use Network-First (cache: 'no-store')
+    // so fixes take effect immediately online, while saving 200 responses into
+    // RUNTIME_CACHE for offline fallback.
+    const isNetworkFirst = isHTML ||
+                           url.pathname.endsWith('/nav.js') ||
+                           url.pathname.endsWith('/sync.js') ||
+                           url.pathname.endsWith('/customer-sync.js') ||
+                           url.pathname.endsWith('/collection-sync.js') ||
+                           url.pathname.endsWith('/product-sync.js') ||
+                           url.pathname.endsWith('/pricing-sync.js') ||
+                           url.pathname.endsWith('/pricing-grouped-sync.js') ||
+                           url.pathname.endsWith('/user-sync.js') ||
+                           url.pathname.endsWith('/db.js') ||
+                           url.pathname.endsWith('/connection-status.js') ||
+                           url.pathname.endsWith('/image-store.js') ||
+                           url.pathname.endsWith('/pc-mirror.js') ||
+                           url.pathname.endsWith('/idb.js') ||
+                           url.pathname.endsWith('/settings.js');
 
-    if (isNetworkOnly) {
-      // ── HTML / nav.js / sync.js: Network-Only, no caching ────────────────────
+    if (isNetworkFirst) {
+      // ── HTML & core scripts: Network-First with offline Runtime Cache ────────
       event.respondWith(
         fetch(new Request(request.url, { cache: 'no-store' }))
-          .catch(() => caches.match(request).then(c => c || caches.match('./index.html')))
+          .then((response) => {
+            if (response && response.status === 200) {
+              const exactCopy = response.clone();
+              const bareCopy = bareUrl ? response.clone() : null;
+              caches.open(RUNTIME_CACHE).then((cache) => {
+                cache.put(request, exactCopy).catch(() => {});
+                if (bareUrl && bareCopy) cache.put(bareUrl, bareCopy).catch(() => {});
+              }).catch(() => {});
+            }
+            return response;
+          })
+          .catch(() =>
+            caches.match(request).then((c) => {
+              if (c) return c;
+              if (bareUrl) return caches.match(bareUrl);
+              return null;
+            }).then((c) => {
+              if (c) return c;
+              // Only HTML navigation falls back to index.html — NEVER serve HTML for a .js request
+              if (isHTML) {
+                return caches.match('./index.html')
+                  .then((idx) => idx || caches.match('./'))
+                  .then((idx) =>
+                  idx || new Response('<!DOCTYPE html><meta charset="utf-8"><title>ออฟไลน์</title><p>ไม่สามารถเชื่อมต่ออินเทอร์เน็ตได้ กรุณาลองใหม่อีกครั้ง</p>', {
+                    status: 503,
+                    statusText: 'Offline',
+                    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+                  })
+                );
+              }
+              return new Response('', { status: 503, statusText: 'Offline' });
+            })
+          )
       );
     } else {
-      // ── JS/CSS/other local: Cache-First ──────────────────────────────────────
+      // ── JS/CSS/other local: Cache-First (exact URL online, bare pathname fallback offline) ──
       event.respondWith(
         caches.match(request).then((cached) => {
           if (cached) return cached;
           return fetch(request).then((response) => {
             if (response && response.status === 200) {
-              const cloned = response.clone();
-              caches.open(STATIC_CACHE).then(c => c.put(request, cloned));
+              const exactCopy = response.clone();
+              const bareCopy = bareUrl ? response.clone() : null;
+              caches.open(STATIC_CACHE).then((cache) => {
+                cache.put(request, exactCopy).catch(() => {});
+                if (bareUrl && bareCopy) cache.put(bareUrl, bareCopy).catch(() => {});
+              }).catch(() => {});
             }
             return response;
-          }).catch(() => new Response('', { status: 503, statusText: 'Offline' }));
+          }).catch(() => {
+            if (bareUrl) {
+              return caches.match(bareUrl).then((c) => c || new Response('', { status: 503, statusText: 'Offline' }));
+            }
+            return new Response('', { status: 503, statusText: 'Offline' });
+          });
         })
       );
     }
@@ -143,7 +187,7 @@ self.addEventListener('fetch', (event) => {
               }
               return response;
             })
-            .catch(() => cached);          // offline fallback to stale cache
+            .catch(() => cached || new Response('', { status: 503, statusText: 'Offline' }));
           // Return cached immediately, but update in background
           return cached || networkFetch;
         })
