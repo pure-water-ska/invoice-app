@@ -310,6 +310,7 @@
 
     _attach() {
       this._markAttachTime();
+      this._attachedAt = Date.now();
       this._unsub = this._col().onSnapshot({ includeMetadataChanges: true }, (snap) => {
         const unacked = this._loadUnacked();
         const fromCache = snap.metadata.fromCache;
@@ -331,7 +332,8 @@
             }
             // else: server empty + migrated → keep local-only rules already present (no wipe)
           }
-          this._seeded = true; return;
+          if (!fromCache) this._seeded = true;
+          return;
         }
 
         // Server has product docs → flatten to a rule array.
@@ -379,6 +381,7 @@
         this._emit();
         if (!fromCache && queued) this._flushPending().catch(() => {});
 
+        if (fromCache) return;
         if (!this._seeded) { this._seeded = true; return; }
         let shown = 0;
         for (const ch of snap.docChanges()) {
@@ -386,6 +389,7 @@
           const data = ch.doc.data();
           if (!data || data._by === this._deviceId) continue;
           if (ch.doc.metadata.hasPendingWrites) continue;
+          if (Sync._isFreshRemoteChange && !Sync._isFreshRemoteChange(data._ts, this._attachedAt, 'edit')) continue;
           if (Sync._activityToast) Sync._activityToast({ typeKey: this.cfg.toastType, action: 'edit', name: 'ราคา', byName: data._byName });
           shown++;
         }

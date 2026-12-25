@@ -153,6 +153,7 @@ window.CollectionSync = window.CollectionSync || {
 
       _attach() {
         this._markAttachTime();
+        this._attachedAt = Date.now();
         this._unsub = this._col().onSnapshot(
           { includeMetadataChanges: true },
           (snap) => {
@@ -185,7 +186,7 @@ window.CollectionSync = window.CollectionSync || {
                 }
                 this._saveCachedFp();   // (empty) — lets a trust-window page reuse this state too
               }
-              this._seeded = true;
+              if (!fromCache) this._seeded = true;
               return;
             }
 
@@ -237,6 +238,7 @@ window.CollectionSync = window.CollectionSync || {
 
             if (dupDel.length) this._deleteDocs(dupDel);
 
+            if (fromCache) return;
             if (!this._seeded) { this._seeded = true; return; }
             let shown = 0;
             for (const ch of snap.docChanges()) {
@@ -245,6 +247,7 @@ window.CollectionSync = window.CollectionSync || {
               if (!r || r._by === this._deviceId) continue;
               if (ch.doc.metadata.hasPendingWrites) continue;
               const action = ch.type === 'added' ? 'add' : ch.type === 'removed' ? 'del' : 'edit';
+              if (Sync._isFreshRemoteChange && !Sync._isFreshRemoteChange(r._ts, this._attachedAt, action)) continue;
               if (Sync._activityToast) {
                 Sync._activityToast({ typeKey: this.cfg.toastType, action,
                   name: Sync._recordName(this.cfg.toastType, r), byName: r._byName });

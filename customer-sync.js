@@ -167,6 +167,7 @@ if (!window.CustomerSync) window.CustomerSync = {
   // ── Live listener: snapshot → local copy (server is truth) ──────────────────
   _attach() {
     this._markAttachTime();
+    this._attachedAt = Date.now();
     this._unsub = this._col().onSnapshot(
       { includeMetadataChanges: true },
       (snap) => {
@@ -193,7 +194,9 @@ if (!window.CustomerSync) window.CustomerSync = {
           } else {
             this._logLine('empty fromCache → ignored (no wipe)');
           }
-          this._seeded = true;
+          // Only seed on a real SERVER snapshot — seeding on an empty cold cache
+          // caused the server snapshot right after to toast every existing customer as "added".
+          if (!fromCache) this._seeded = true;
           return;
         }
 
@@ -260,7 +263,8 @@ if (!window.CustomerSync) window.CustomerSync = {
         // Clean up duplicate server docs (idempotent; both devices delete the same ids).
         if (dupDel.length) this._deleteDocs(dupDel);
 
-        // Activity toasts for changes made on OTHER devices (after first snapshot).
+        // Activity toasts for changes made on OTHER devices (only after first SERVER snapshot).
+        if (fromCache) return;
         if (!this._seeded) { this._seeded = true; return; }
         let shown = 0;
         for (const ch of snap.docChanges()) {
@@ -269,6 +273,7 @@ if (!window.CustomerSync) window.CustomerSync = {
           if (!r || r._by === this._deviceId) continue;       // our own echo
           if (ch.doc.metadata.hasPendingWrites) continue;       // not yet server-acked
           const action = ch.type === 'added' ? 'add' : ch.type === 'removed' ? 'del' : 'edit';
+          if (Sync._isFreshRemoteChange && !Sync._isFreshRemoteChange(r._ts, this._attachedAt, action)) continue;
           if (Sync._activityToast) {
             Sync._activityToast({ typeKey: 'customers_v2', action,
               name: Sync._recordName('customers_v2', r), byName: r._byName });

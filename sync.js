@@ -2279,6 +2279,9 @@ var Sync = {
     const base     = this._orgRef();
     // Set per-key initial ignore window — only blocks echo for the key being written
     const now = Date.now();
+    this._listenersAttachedAt = now;
+    this._docSeeded = {};
+    this._deletionsSeeded = false;
     for (const key of [...Object.keys(this.DOCUMENTS), ...Object.keys(this.COLLECTIONS)]) {
       this._ignoreUntil[key] = now + this._skipInitialMs;
     }
@@ -2317,8 +2320,8 @@ var Sync = {
           if (!Array.isArray(arr)) return;
           const filtered = this._filterArrayTombstones(name, arr);
           if (filtered.length !== arr.length) {
-            // Toast the records being removed (only for OTHER devices' deletes)
-            if (delByName) {
+            // Toast the records being removed (only for OTHER devices' live deletes, not cold-start catch-up)
+            if (delByName && this._deletionsSeeded && this._isFreshRemoteChange(doc.data().ts, this._listenersAttachedAt, 'edit')) {
               const removed = arr.filter(r => r && r.id && !filtered.some(f => f.id === r.id));
               removed.slice(0, 3).forEach(r => this._activityToast({
                 typeKey: name, action: 'del', name: this._recordName(name, r), byName: delByName,
@@ -2332,6 +2335,7 @@ var Sync = {
           }
         } catch {}
       });
+      this._deletionsSeeded = true;
       if (anyChange) {
         window.dispatchEvent(new CustomEvent('sync:updated'));
         window.dispatchEvent(new CustomEvent('sync:pulled'));
@@ -2383,20 +2387,24 @@ var Sync = {
               const before = this._lastDocJson[lsKey];
               const result = this._applyArrayDoc(lsKey, docName, fsVal);
               const after  = JSON.stringify(result);
+              const wasSeeded = !!this._docSeeded[docName];
+              if (!doc.metadata.fromCache) this._docSeeded[docName] = true;
               if (after !== before) {
-                // Emit toasts for adds/edits coming from the other device (cap 3)
-                const changes = [];
-                for (const r of fsVal) {
-                  if (!r || !r.id) continue;
-                  const prev = beforeById.get(r.id);
-                  if (prev === undefined) changes.push({ action: 'add', rec: r });
-                  else if (prev !== JSON.stringify(r)) changes.push({ action: 'edit', rec: r });
-                  if (changes.length >= 3) break;
+                // Emit toasts only for fresh post-seed changes from other devices (cap 3)
+                if (wasSeeded && !doc.metadata.fromCache && this._isFreshRemoteChange(doc.data().ts, this._listenersAttachedAt, 'edit')) {
+                  const changes = [];
+                  for (const r of fsVal) {
+                    if (!r || !r.id) continue;
+                    const prev = beforeById.get(r.id);
+                    if (prev === undefined) changes.push({ action: 'add', rec: r });
+                    else if (prev !== JSON.stringify(r)) changes.push({ action: 'edit', rec: r });
+                    if (changes.length >= 3) break;
+                  }
+                  changes.forEach(c => this._activityToast({
+                    typeKey: docName, action: c.action,
+                    name: this._recordName(docName, c.rec), byName,
+                  }));
                 }
-                changes.forEach(c => this._activityToast({
-                  typeKey: docName, action: c.action,
-                  name: this._recordName(docName, c.rec), byName,
-                }));
                 this._notifyUpdate(lsKey);
               }
               return;
@@ -2580,11 +2588,11 @@ var Sync = {
           // in docChanges() on the initial delivery — so docChanges().length > 0 is
           // always true even when nothing actually changed.  Only show the toast once
           // the listener is "seeded" (i.e. after the first snapshot has been processed).
-          if (snap.docChanges().length > 0) {
+          if (!snap.metadata.fromCache) {
             if (!this._listenerSeeded[colName]) {
-              this._listenerSeeded[colName] = true; // mark seeded — next real change will toast
-            } else {
-              // Activity toasts for changes from OTHER devices (cap 3)
+              this._listenerSeeded[colName] = true; // mark seeded ONLY on first SERVER snapshot
+            } else if (snap.docChanges().length > 0) {
+              // Activity toasts for fresh changes from OTHER devices (cap 3)
               let shown = 0;
               for (const ch of snap.docChanges()) {
                 if (shown >= 3) break;
@@ -2592,6 +2600,7 @@ var Sync = {
                 if (!rec || rec._by === this._deviceId) continue;     // skip our own echo
                 if (ch.doc.metadata.hasPendingWrites) continue;
                 const action = ch.type === 'added' ? 'add' : ch.type === 'removed' ? 'del' : 'edit';
+                if (!this._isFreshRemoteChange(rec._ts, this._listenersAttachedAt, action)) continue;
                 this._activityToast({ typeKey: colName, action,
                   name: this._recordName(colName, rec), byName: rec._byName });
                 shown++;
@@ -3473,6 +3482,38 @@ var Sync = {
     }
   },
 
+  // Convert a Firestore Timestamp or epoch ms into epoch ms (0 if missing).
+  _tsToMs(ts) {
+    if (!ts) return 0;
+    if (typeof ts === 'number') return ts;
+    if (typeof ts.toMillis === 'function') return ts.toMillis();
+    if (typeof ts.toDate === 'function') return ts.toDate().getTime();
+    if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+    return 0;
+  },
+
+  // True when a remote change is fresh enough to toast (not a historical doc
+  // delivered during cold start, reconnect, or stale cache catch-up).
+  _isFreshRemoteChange(ts, attachedAt, action) {
+    if (action === 'del') return true;
+    const ms = this._tsToMs(ts);
+    if (ms > 0 && attachedAt > 0) return ms >= (attachedAt - 60000);
+    return true;
+  },
+
+  // Per-device floating toast mute setting (stored only in localStorage — never
+  // synced to Firestore). DB.logNotification() always keeps recording regardless.
+  _toastMuteKey: 'wt_toast_muted',
+  isToastMuted() {
+    try { return localStorage.getItem(this._toastMuteKey) === '1'; } catch { return false; }
+  },
+  setToastMuted(muted) {
+    try {
+      if (muted) localStorage.setItem(this._toastMuteKey, '1');
+      else localStorage.removeItem(this._toastMuteKey);
+    } catch {}
+  },
+
   // Cross-device activity toast. Routes through Utils.showToast so it shares the
   // same style/position as all other toasts (top-right, under the nav bar).
   // action ∈ add|edit|del → success|info|danger color.
@@ -3486,14 +3527,14 @@ var Sync = {
                 + (name ? `: ${this._esc(name)}` : '')
                 + `<span style="opacity:.75;font-size:.85em">${who}</span>`;
       // bare Utils — utils.js declares `const Utils`, so window.Utils is ALWAYS
-      // undefined (same gotcha as window.DB/IDB/Auth/APP_VERSION). This guard was
-      // always false, so cross-device activity toasts never appeared at all.
-      if (typeof Utils !== 'undefined' && Utils.showToast) Utils.showToast(msg, toastType);
+      // undefined (same gotcha as window.DB/IDB/Auth/APP_VERSION). Respect per-device mute.
+      if (!this.isToastMuted() && typeof Utils !== 'undefined' && Utils.showToast) {
+        Utils.showToast(msg, toastType);
+      }
 
       // Keep it as well as show it. A toast that is not seen is lost otherwise, and a
       // bulk sync can deliver a dozen at once — stacked, they cover each other.
-      // Recorded even when the toast itself could not be shown, which is the case that
-      // matters most: no UI, no trace, until now.
+      // Recorded even when the toast itself is muted or could not be shown.
       if (typeof DB !== 'undefined' && DB.logNotification) {
         DB.logNotification({ type: typeKey, action, name, by: byName });
       }

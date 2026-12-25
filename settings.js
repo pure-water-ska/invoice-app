@@ -13,6 +13,7 @@ window.addEventListener('DOMContentLoaded', () => {
   renderLogCounts();
   loadStats();
   loadVersionInfo();
+  initNotificationSettings();
   initFolderSettings();
   initZipSections();
   renderLocalFolderCard();
@@ -1328,19 +1329,51 @@ function togglePcMirrorAuto(el) {
   PcMirror.setAutoDaily(!!el.checked);
 }
 
-async function refreshPcMirrorPending() {
+async function refreshPcMirrorPending(showStatus = false) {
   const penEl = document.getElementById('pcMirrorPending');
   const btn   = document.getElementById('btnPcMirrorCheck');
+  const st    = document.getElementById('pcMirrorStatus');
   if (!penEl || !window.PcMirror) return;
-  if (btn) btn.disabled = true;
+  const origBtnHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังตรวจ...';
+  }
+  if (showStatus && st) {
+    st.className = 'alert alert-info small py-2 mb-3';
+    st.classList.remove('d-none');
+    st.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังตรวจรายการไฟล์ใหม่จาก Cloudflare D1...';
+  }
   try {
     const r = await PcMirror.checkPending();
     penEl.textContent = Utils.formatNumber(r.pending) + (r.hasMore ? '+ ไฟล์' : ' ไฟล์');
     penEl.className = 'fs-5 fw-bold ' + (r.pending > 0 ? 'text-warning' : 'text-success');
+    if (showStatus && st) {
+      const timeStr = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+      const orgLabel = r.orgId ? ` (org: ${esc(r.orgId)})` : '';
+      if (r.pending > 0) {
+        st.className = 'alert alert-warning small py-2 mb-3';
+        st.innerHTML = `<i class="bi bi-cloud-arrow-down me-1"></i>ตรวจเมื่อ ${timeStr} น.${orgLabel} — พบ <strong>${Utils.formatNumber(r.pending)}${r.hasMore ? '+' : ''} ไฟล์ใหม่</strong> พร้อมซิงค์ลงเครื่อง`;
+      } else {
+        st.className = 'alert alert-success small py-2 mb-3';
+        st.innerHTML = `<i class="bi bi-check-circle me-1"></i>ตรวจเมื่อ ${timeStr} น.${orgLabel} — ไม่มีไฟล์ใหม่ค้างอยู่ ข้อมูลในเครื่องเป็นปัจจุบันแล้ว`;
+      }
+      st.classList.remove('d-none');
+    }
   } catch (e) {
     penEl.textContent = '—';
+    penEl.className = 'fs-5 fw-bold text-danger';
+    if (showStatus && st) {
+      st.className = 'alert alert-danger small py-2 mb-3';
+      st.classList.remove('d-none');
+      st.innerHTML = `<i class="bi bi-exclamation-triangle me-1"></i>ตรวจไฟล์ใหม่ไม่สำเร็จ: ${esc((e && e.message) || String(e))}`;
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origBtnHtml || '<i class="bi bi-arrow-clockwise me-1"></i>ตรวจไฟล์ใหม่';
+    }
   }
-  if (btn) btn.disabled = false;
 }
 
 async function runPcMirrorNow() {
@@ -4617,4 +4650,60 @@ async function recoverMissingImages() {
       ${res.failed.length ? `<div class="mt-1">ไม่สำเร็จ ${res.failed.length}: ${esc(res.failed.join('; '))}</div>` : ''}
     </div>`;
   _imgRecFound = [];
+}
+
+
+/* ─── Device Notification Settings (per-device localStorage only) ──────── */
+function _isToastMutedLocal() {
+  if (window.Sync && typeof Sync.isToastMuted === 'function') return Sync.isToastMuted();
+  try { return localStorage.getItem('wt_toast_muted') === '1'; } catch { return false; }
+}
+
+function _setToastMutedLocal(muted) {
+  if (window.Sync && typeof Sync.setToastMuted === 'function') Sync.setToastMuted(muted);
+  else {
+    try {
+      if (muted) localStorage.setItem('wt_toast_muted', '1');
+      else localStorage.removeItem('wt_toast_muted');
+    } catch {}
+  }
+}
+
+function initNotificationSettings() {
+  const chk   = document.getElementById('toastPopupEnabled');
+  const badge = document.getElementById('toastMuteBadge');
+  const cnt   = document.getElementById('notifSavedCount');
+  const muted = _isToastMutedLocal();
+  if (chk) chk.checked = !muted;
+  if (badge) {
+    badge.textContent = muted ? 'ปิดป๊อปอัป (บันทึกประวัติเท่านั้น)' : 'เปิดแสดงป๊อปอัป';
+    badge.className   = muted ? 'badge bg-warning text-dark' : 'badge bg-success';
+  }
+  if (cnt && typeof DB !== 'undefined' && typeof DB.getNotifications === 'function') {
+    try { cnt.textContent = String((DB.getNotifications() || []).length); } catch {}
+  }
+}
+
+function toggleToastPopupEnabled() {
+  const chk = document.getElementById('toastPopupEnabled');
+  const muted = chk ? !chk.checked : false;
+  _setToastMutedLocal(muted);
+  initNotificationSettings();
+  if (typeof Utils !== 'undefined' && Utils.showToast) {
+    Utils.showToast(
+      muted
+        ? '<i class="bi bi-bell-slash me-1"></i>ปิดป๊อปอัปแจ้งเตือนบนเครื่องนี้แล้ว (ยังคงบันทึกประวัติ)'
+        : '<i class="bi bi-bell me-1"></i>เปิดแสดงป๊อปอัปแจ้งเตือนบนเครื่องนี้แล้ว',
+      muted ? 'info' : 'success'
+    );
+  }
+}
+
+function testNotificationToast() {
+  const muted = _isToastMutedLocal();
+  if (muted) {
+    Utils.showAlert('ป๊อปอัปถูกปิดอยู่บนเครื่องนี้ — ระบบจะไม่เด้งป๊อปอัป แต่ยังคงบันทึกทุกรายการไว้ใน ประวัติ → แจ้งเตือน', 'warning');
+  } else if (typeof Utils !== 'undefined' && Utils.showToast) {
+    Utils.showToast('<i class="bi bi-receipt me-1"></i><strong>ตัวอย่างการแจ้งเตือน</strong>: ข้อมูลอัปเดตจากเครื่องอื่น', 'info');
+  }
 }
