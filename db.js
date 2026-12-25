@@ -2437,13 +2437,15 @@ const DB = {
   },
 
   // ─── DATA SNAPSHOTS ──────────────────────────────────────────────────────────
-  // Stores up to 3 full-data snapshots in localStorage for quick rollback.
+  // Stores up to 3 full-data snapshots (via DB._set — HDD-backed on Desktop,
+  // LZString/IDB-backed on Web) for quick rollback.
   // Excludes: activity logs, login history, JS errors (too large / non-critical).
   _SNAP_DATA_KEYS: [
     'wt_users','wt_customers','wt_products','wt_pricing','wt_invoices',
     'wt_payments','wt_inv_counter','wt_settings','wt_versions','wt_pay_methods',
     'wt_transfer_accounts','wt_cap_colors','wt_cap_receipts','wt_cap_deductions','wt_price_history','wt_returns'
   ],
+  _SNAP_OBJ_KEYS: new Set(['wt_settings', 'wt_inv_counter']),
 
   getSnapshots()       { return this._get('wt_snapshots'); },
   saveSnapshots(arr)   { this._set('wt_snapshots', arr); },
@@ -2452,8 +2454,9 @@ const DB = {
     const data = {};
     this._SNAP_DATA_KEYS.forEach(k => {
       try {
-        const v = localStorage.getItem(k);
-        data[k] = v ? JSON.parse(v) : null;
+        const raw = this._SNAP_OBJ_KEYS.has(k) ? this._getObj(k, null) : this._get(k);
+        // Deep-clone so later in-place mutations on DB._cache never alter the snapshot
+        data[k] = (raw !== null && raw !== undefined) ? JSON.parse(JSON.stringify(raw)) : null;
       } catch { data[k] = null; }
     });
     const invs = Array.isArray(data.wt_invoices) ? data.wt_invoices : [];
@@ -2479,13 +2482,56 @@ const DB = {
     return snap;
   },
 
-  rollbackToSnapshot(id) {
+  async rollbackToSnapshot(id, opts = {}) {
     const snap = this.getSnapshots().find(s => s.id === id);
     if (!snap || !snap.data) return false;
-    Object.entries(snap.data).forEach(([k, v]) => {
-      if (v !== null && v !== undefined) localStorage.setItem(k, JSON.stringify(v));
-    });
-    return true;
+
+    // 1. Download a safety pre-rollback JSON backup BEFORE overwriting anything
+    let preBackupFile = '';
+    try {
+      const now = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      preBackupFile = `pre_rollback_${now.getFullYear() + 543}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}.json`;
+      const payload = JSON.stringify(this.buildBackupPayload(), null, 2);
+      if (typeof opts.downloadFn === 'function') {
+        await opts.downloadFn(preBackupFile, payload);
+      } else if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
+        const blob = new Blob([payload], { type: 'application/json' });
+        const url  = URL.createObjectURL(blob);
+        const a    = document.createElement('a');
+        a.href = url; a.download = preBackupFile;
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 3000);
+      }
+    } catch (e) {
+      console.warn('[DB.rollbackToSnapshot] pre-rollback backup failed:', e.message || e);
+    }
+
+    // 2. Write every key via DB._set() (cache + HDD/LZString/IDB + Firestore sync)
+    //    Temporarily lift the mass-delete guard so an explicit admin rollback sticks.
+    const prevAllow = (window.Sync && 'allowMassDelete' in Sync) ? Sync.allowMassDelete : false;
+    if (window.Sync) Sync.allowMassDelete = true;
+    let restoredKeys = 0;
+    try {
+      Object.entries(snap.data).forEach(([k, v]) => {
+        if (v !== null && v !== undefined) {
+          this._set(k, JSON.parse(JSON.stringify(v)));
+          restoredKeys++;
+        }
+      });
+
+      // 3. Wait for Desktop HDD writes + Cloud Sync flush before reload
+      if (typeof this.waitForHddWrites === 'function') {
+        await this.waitForHddWrites(10000);
+      }
+      if (window.Sync && typeof Sync.flushNow === 'function') {
+        await Sync.flushNow();
+      }
+    } finally {
+      if (window.Sync) Sync.allowMassDelete = prevAllow;
+    }
+
+    return { ok: true, restoredKeys, preBackupFile };
   },
 
   deleteSnapshot(id) {

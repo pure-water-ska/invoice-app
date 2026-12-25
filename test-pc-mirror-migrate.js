@@ -235,6 +235,10 @@ const read = f => fs.readFileSync(path.join(__dirname, f), 'utf8');
     t('dashboard.html wires daily auto-mirror on sync:ready',
       read('dashboard.html').includes('pc-mirror.js') &&
       read('dashboard.html').includes('PcMirror.maybeAutoSync'));
+    const tauriConf = JSON.parse(read('src-tauri/tauri.conf.json'));
+    const fsCfg = tauriConf.tauri.allowlist.fs || {};
+    t('Tauri fs.scope allows user-selected drives (e.g. E:\\) without enabling removeFile',
+      Array.isArray(fsCfg.scope) && fsCfg.scope.includes('**') && !fsCfg.removeFile && fsCfg.all !== true);
   }
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');

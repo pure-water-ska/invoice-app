@@ -105,7 +105,7 @@
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
-        <button type="button" class="btn btn-danger" onclick="doRollback()">
+        <button type="button" class="btn btn-danger" id="btnDoRollback" onclick="doRollback()">
           <i class="bi bi-arrow-counterclockwise me-1"></i>Rollback ทันที
         </button>
       </div>
@@ -114,7 +114,7 @@
 </div>
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
-<script src="utils.js?v=1.0.277"></script><script src="db.js?v=1.0.277"></script><script src="auth.js?v=1.0.277"></script><script src="nav.js?v=1.0.277"></script>
+<script src="utils.js?v=1.0.278"></script><script src="db.js?v=1.0.278"></script><script src="auth.js?v=1.0.278"></script><script src="nav.js?v=1.0.278"></script>
 <script>
 const session = Auth.require();
 if (!Auth.isAdmin()) { location.href = 'dashboard.html'; }
@@ -124,14 +124,36 @@ Nav.render('snapshots');
 let _rbModal;
 let _pendingRbId = null;
 
+function esc(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
 window.addEventListener('DOMContentLoaded', () => {
   _rbModal = new bootstrap.Modal(document.getElementById('rollbackModal'));
-  refreshStorageInfo();
-  renderSnaps();
+  // Wait for Desktop HDD / Web IDB preload before reading snapshots or sizes
+  DB.ready.then(() => {
+    refreshStorageInfo();
+    renderSnaps();
+  });
 });
 
 // ─── Storage info ──────────────────────────────────────────────────────────────
 function refreshStorageInfo() {
+  if (window.IS_TAURI) {
+    // Desktop stores data in HDD JSON files + DB._cache (localStorage stays empty)
+    let bytes = 0;
+    (DB._SNAP_DATA_KEYS || []).forEach(k => {
+      try {
+        const v = DB._SNAP_OBJ_KEYS?.has(k) ? DB._getObj(k, null) : DB._get(k);
+        if (v !== null && v !== undefined) bytes += JSON.stringify(v).length * 2;
+      } catch {}
+    });
+    document.getElementById('currentDataSize').textContent = `${(bytes / 1024).toFixed(0)} KB (HDD)`;
+    document.getElementById('storageWarn').classList.add('d-none');
+    return;
+  }
+
   let used = 0;
   for (const k in localStorage) {
     if (Object.prototype.hasOwnProperty.call(localStorage, k))
@@ -171,13 +193,13 @@ function renderSnaps() {
             <div class="fw-semibold mb-1">
               ${isLatest ? '<span class="badge bg-primary me-1">ล่าสุด</span>' : `<span class="badge bg-secondary me-1">#${i+1}</span>`}
               ${s.label
-                ? `<span>${s.label}</span>`
+                ? `<span>${esc(s.label)}</span>`
                 : '<span class="text-muted fst-italic">ไม่มีชื่อ</span>'}
             </div>
             <div class="text-muted small mb-2">
               <i class="bi bi-clock me-1"></i>${Utils.formatDateTimeTH(s.createdAt)}
-              &nbsp;·&nbsp;<i class="bi bi-person me-1"></i>${s.createdBy || '-'}
-              &nbsp;·&nbsp;<i class="bi bi-tag me-1"></i>App ${s.appVersion || '-'}
+              &nbsp;·&nbsp;<i class="bi bi-person me-1"></i>${esc(s.createdBy || '-')}
+              &nbsp;·&nbsp;<i class="bi bi-tag me-1"></i>App ${esc(s.appVersion || '-')}
               &nbsp;·&nbsp;<i class="bi bi-hdd me-1"></i>${sizeKB} KB
               ${s.importedAt ? '&nbsp;·&nbsp;<span class="badge bg-info text-dark">นำเข้า</span>' : ''}
             </div>
@@ -243,17 +265,26 @@ function confirmRollback(id) {
   _rbModal.show();
 }
 
-function doRollback() {
+async function doRollback() {
   if (!_pendingRbId) return;
-  const ok = DB.rollbackToSnapshot(_pendingRbId);
-  _rbModal.hide();
-  if (ok) {
-    DB.logActivity(session.userId, session.username, 'Rollback Snapshot', { id: _pendingRbId });
-    Utils.showAlert('Rollback สำเร็จ! กำลัง reload...', 'success');
-    setTimeout(() => location.reload(), 1200);
-  } else {
-    Utils.showAlert('ไม่พบ Snapshot นี้', 'danger');
+  const id = _pendingRbId;
+  const btn = document.getElementById('btnDoRollback');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลัง Rollback และซิงค์...'; }
+  try {
+    const res = await DB.rollbackToSnapshot(id);
+    _rbModal.hide();
+    if (res) {
+      DB.logActivity(session.userId, session.username, 'Rollback Snapshot', { id, preBackupFile: res.preBackupFile || '' });
+      const bakMsg = res.preBackupFile ? ` (สำรองก่อนย้อนกลับไว้ที่ ${res.preBackupFile})` : '';
+      Utils.showAlert(`Rollback สำเร็จ!${bakMsg} กำลัง reload...`, 'success');
+      setTimeout(() => location.reload(), 1500);
+    } else {
+      Utils.showAlert('ไม่พบ Snapshot นี้', 'danger');
+    }
+  } catch (e) {
+    Utils.showAlert('Rollback ไม่สำเร็จ: ' + (e.message || e), 'danger');
   }
+  if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-arrow-counterclockwise me-1"></i>Rollback ทันที'; }
   _pendingRbId = null;
 }
 
