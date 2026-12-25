@@ -131,7 +131,7 @@ const read = f => fs.readFileSync(path.join(__dirname, f), 'utf8');
     const events = [];
     let failOnR2Id = 'img2';
 
-    const el = () => ({ className: '', innerHTML: '', textContent: '', disabled: false, style: {}, classList: { add() {}, remove() {} } });
+    const el = () => ({ className: '', innerHTML: '', textContent: '', disabled: false, style: {}, classList: { add() {}, remove() {}, toggle() {} } });
     const sandbox = {
       window: {},
       document: { getElementById: () => el() },
@@ -191,7 +191,7 @@ const read = f => fs.readFileSync(path.join(__dirname, f), 'utf8');
           };
         },
       },
-      console, Date, Math, Promise, Array, Object, String,
+      console, Date, Math, Promise, Array, Object, String, Number,
     };
     sandbox.window.Sync = sandbox.Sync;
     sandbox.window.R2 = sandbox.R2;
@@ -213,15 +213,36 @@ const read = f => fs.readFileSync(path.join(__dirname, f), 'utf8');
     t('stopped on img2 error WITHOUT touching img2 full data in Firestore',
       fsImages.img2.data === FULL2 && !fsImages.img2.r2Key && plan.fsImages.length === 1);
 
-    // Clear fault and resume → finishes img2, pdf_page, and inline version label
+    // Clear fault and resume via runR2MigrationAll() → finishes img2, pdf_page, and inline version label
     failOnR2Id = null;
-    await sandbox.runR2MigrationBatch(20);
-    t('resume finished img2, pdf_pages/241269-001, and inline version label',
+    await sandbox.runR2MigrationAll();
+    t('resume via Move All finished img2, pdf_pages/241269-001, and inline version label',
       fsImages.img2.r2Key === 'orgs/test/image/img2.jpg' &&
       fsPdfPages['241269-001'].r2PageId === 'pdfpage_241269-001' &&
       fsPdfPages['241269-001'].image === THUMB &&
       versions[0].image === 'img:inline1' &&
       plan.fsImages.length === 0 && plan.fsPdfPages.length === 0 && plan.inlineItems.length === 0);
+
+    // Pause / Resume + 4x parallel test with 6 fresh images
+    for (let i = 1; i <= 6; i++) fsImages['p' + i] = { data: FULL1, kind: 'image' };
+    await sandbox.scanR2Migration();
+    const pPlan = sandbox.window._getPlan();
+    let inFlight = 0, maxInFlight = 0, uploadedCount = 0;
+    sandbox.R2.uploadDataUrl = async (id, _d, opts) => {
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      await new Promise(r => setTimeout(r, 10));
+      inFlight--;
+      uploadedCount++;
+      if (uploadedCount === 1) sandbox.pauseR2Migration();
+      return { ok: true, r2Key: `orgs/test/${opts.kind}/${id}.jpg`, size: 999, sha256: 'hh', mime: 'image/jpeg' };
+    };
+    await sandbox.runR2MigrationAll();
+    t('runs uploads in parallel (maxInFlight > 1)', maxInFlight > 1, { maxInFlight });
+    t('pauseR2Migration stops cleanly with remaining items intact', pPlan.fsImages.length > 0 && pPlan.fsImages.length < 6, { remaining: pPlan.fsImages.length });
+    sandbox.R2.uploadDataUrl = async (id, _d, opts) => ({ ok: true, r2Key: `orgs/test/${opts.kind}/${id}.jpg`, size: 999, sha256: 'hh', mime: 'image/jpeg' });
+    await sandbox.runR2MigrationAll();
+    t('Move All resumes after pause and finishes all remaining items', pPlan.fsImages.length === 0);
   }
 
   section('4. Packaging & wiring guards');

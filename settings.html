@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="./vendor/bootstrap.min.css">
 <link rel="stylesheet" href="./vendor/bootstrap-icons.min.css">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.0.281">
+<link rel="stylesheet" href="style.css?v=1.0.282">
 <style>
 .upd-step { font-size: .82rem; padding: 3px 0; display: flex; align-items: center; }
 </style>
@@ -1054,9 +1054,9 @@
       </div>
       <div class="card-body">
         <p class="text-muted small mb-3">
-          อัปโหลดรูปภาพและหน้า PDF ความละเอียดเต็มที่ยังเก็บอยู่ใน Firestore ขึ้น <strong>Cloudflare R2</strong> ก่อน —
+          อัปโหลดรูปภาพและหน้า PDF ความละเอียดเต็มที่ยังเก็บอยู่ใน Firestore ขึ้น <strong>Cloudflare R2</strong> ก่อน (พร้อมกัน 4 ไฟล์) —
           <strong>เมื่อ R2 ยืนยันสำเร็จเท่านั้น</strong> จึงย่อเหลือภาพตัวอย่าง (~20 KB) ใน Firestore
-          (หยุดทันทีหากเกิดข้อผิดพลาด ไม่สูญหาย และกดซ้ำเพื่อทำต่อได้)
+          (หยุดพัก/ทำต่อได้ตลอด ไม่หลุดเซสชันระหว่างย้าย และหยุดทันทีหากเกิดข้อผิดพลาด)
         </p>
 
         <div id="r2MigSummary" class="alert alert-light border small py-2 mb-3">
@@ -1064,9 +1064,12 @@
         </div>
 
         <div id="r2MigProgressWrap" class="mb-3 d-none">
-          <div class="d-flex justify-content-between small mb-1">
+          <div class="d-flex flex-wrap justify-content-between gap-2 small mb-1">
             <span id="r2MigProgressText">กำลังย้าย...</span>
-            <strong id="r2MigProgressCount">0 / 0</strong>
+            <span>
+              <strong id="r2MigProgressCount">0 / 0</strong>
+              <span id="r2MigProgressEta" class="text-muted ms-1"></span>
+            </span>
           </div>
           <div class="progress" style="height:8px">
             <div id="r2MigProgressBar" class="progress-bar bg-primary" style="width:0%"></div>
@@ -1079,8 +1082,14 @@
           <button class="btn btn-outline-secondary btn-sm" id="btnR2MigScan" onclick="scanR2Migration()">
             <i class="bi bi-search me-1"></i>สแกนรายการเก่า
           </button>
-          <button class="btn btn-primary btn-sm" id="btnR2MigRun" disabled onclick="runR2MigrationBatch(20)">
-            <i class="bi bi-cloud-upload me-1"></i>ย้ายขึ้น R2 (ครั้งละ 20 รายการ)
+          <button class="btn btn-outline-primary btn-sm" id="btnR2MigRun" disabled onclick="runR2MigrationBatch(20)">
+            <i class="bi bi-cloud-upload me-1"></i>ย้าย 20 รายการ
+          </button>
+          <button class="btn btn-primary btn-sm" id="btnR2MigAll" disabled onclick="runR2MigrationAll()">
+            <i class="bi bi-cloud-arrow-up me-1"></i>ย้ายทั้งหมด
+          </button>
+          <button class="btn btn-warning btn-sm d-none" id="btnR2MigPause" onclick="pauseR2Migration()">
+            <i class="bi bi-pause-fill me-1"></i>หยุดพัก
           </button>
         </div>
       </div>
@@ -1190,8 +1199,8 @@
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
-<script src="utils.js?v=1.0.281"></script><script src="db.js?v=1.0.281"></script><script src="auth.js?v=1.0.281"></script><script src="nav.js?v=1.0.281"></script><script src="idb.js?v=1.0.281"></script><script src="image-store.js?v=1.0.281"></script><script src="pc-mirror.js?v=1.0.281"></script>
-<script src="settings.js?v=1.0.281"></script>
+<script src="utils.js?v=1.0.282"></script><script src="db.js?v=1.0.282"></script><script src="auth.js?v=1.0.282"></script><script src="nav.js?v=1.0.282"></script><script src="idb.js?v=1.0.282"></script><script src="image-store.js?v=1.0.282"></script><script src="pc-mirror.js?v=1.0.282"></script>
+<script src="settings.js?v=1.0.282"></script>
 <script>Nav.render('settings');</script>
 </body>
 </html>
