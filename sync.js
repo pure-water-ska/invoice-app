@@ -70,7 +70,8 @@ var Sync = {
     'wt_cap_colors':      'cap_colors',
     'wt_cap_receipts':    'cap_receipts',
     'wt_cap_deductions':  'cap_deductions',
-    'wt_price_history':   'price_history',
+    // wt_price_history migrated to Cloudflare D1 (price-history-sync.js) after
+    // exceeding Firestore's hard 1 MiB single-document limit (>1,048,576 bytes).
     'wt_inv_counter':     'inv_counter',
     'wt_activity':        'activity_log',   // activity log — local-only (see NO_SYNC)
     'wt_logins':          'login_log',      // login history — local-only (see NO_SYNC)
@@ -101,6 +102,8 @@ var Sync = {
     // defeat its purpose and write once per change per device, on an account where
     // Firestore writes are already the resource running out.
     'wt_notifications',
+    // Migrated to Cloudflare D1 (price-history-sync.js) — exceeded Firestore 1 MiB doc limit.
+    'wt_price_history',
   ]),
 
   // ── Firestore write counter (v1.0.270) ──────────────────────────────────────
@@ -1067,6 +1070,10 @@ var Sync = {
     try {
       const s = window.PricingSync && typeof PricingSync.pendingSummary === 'function' && PricingSync.pendingSummary();
       if (s) out.push(s);
+    } catch {}
+    try {
+      const ph = window.PriceHistorySync && typeof PriceHistorySync.pendingSummary === 'function' && PriceHistorySync.pendingSummary();
+      if (ph) out.push(ph);
     } catch {}
     try {
       if (typeof this._getPendingDeletes === 'function') {
@@ -2652,6 +2659,23 @@ var Sync = {
     try { return JSON.parse(localStorage.getItem(this._pendingLsKey)) || []; } catch { return []; }
   },
 
+  _removeFromQueue(key) {
+    try {
+      const q = this._getQueue().filter(e => e && e.key !== key);
+      if (!q.length) localStorage.removeItem(this._pendingLsKey);
+      else localStorage.setItem(this._pendingLsKey, JSON.stringify(q));
+    } catch {}
+  },
+
+  // Permanent Firestore write failures (e.g. >1 MiB single-document invalid-argument)
+  // can never succeed on retry; skip past them in _flushQueue so they never cause
+  // head-of-line blocking for other queued keys (wt_invoices, wt_payments, etc.).
+  _isPermanentWriteError(e) {
+    const code = String((e && e.code) || '').toLowerCase();
+    const msg  = String((e && e.message) || e || '');
+    return code === 'invalid-argument' || /exceeds the maximum allowed size/i.test(msg);
+  },
+
   // ── Durable explicit-delete queue ─────────────────────────────────────────
   // Persists explicit Firestore doc deletions (e.g. superseded pre-edit invoice
   // pages from invoice-create.html or manual deletes from invoices.html) whenever
@@ -3000,6 +3024,9 @@ var Sync = {
       if (window.PricingSync && typeof PricingSync._flushPending === 'function') {
         try { await Promise.race([PricingSync._flushPending(), new Promise(r => setTimeout(r, 8000))]); } catch {}
       }
+      if (window.PriceHistorySync && typeof PriceHistorySync.flushPending === 'function') {
+        try { await Promise.race([PriceHistorySync.flushPending(), new Promise(r => setTimeout(r, 8000))]); } catch {}
+      }
       if (!this._getQueue().length && !this._extraPending().length && !this._uploadActiveCount()) {
         this._retryMsg = { state: 'ok', text: 'อัปโหลดสำเร็จ ✓ — ข้อมูลครบแล้ว' };
       } else {
@@ -3021,8 +3048,27 @@ var Sync = {
     }
     const q = this._getQueue();
     if (!q.length) return;
+    const dropKey = (k) => {
+      if (typeof this._removeFromQueue === 'function') return this._removeFromQueue(k);
+      try {
+        const rest = this._getQueue().filter(e => e && e.key !== k);
+        if (!rest.length) localStorage.removeItem(this._pendingLsKey);
+        else localStorage.setItem(this._pendingLsKey, JSON.stringify(rest));
+      } catch {}
+    };
+    const isPerm = (err) => typeof this._isPermanentWriteError === 'function'
+      ? this._isPermanentWriteError(err)
+      : (String((err && err.code) || '').toLowerCase() === 'invalid-argument' || /exceeds the maximum allowed size/i.test(String((err && err.message) || err || '')));
     console.log(`[Sync] Pre-flush: ${q.length} queued writes`);
     for (const { key, val } of q) {
+      // Purge keys moved off Firestore (e.g. legacy wt_price_history stuck >1 MiB)
+      if (this.NO_SYNC && this.NO_SYNC.has(key)) {
+        if (key === 'wt_price_history' && window.PriceHistorySync && typeof PriceHistorySync.enqueue === 'function' && Array.isArray(val) && val.length) {
+          try { PriceHistorySync.enqueue(val); } catch {}
+        }
+        dropKey(key);
+        continue;
+      }
       try {
         await this._writeKey(key, val);
         // After a successful Firestore write, bring local cache in sync with
@@ -3030,13 +3076,14 @@ var Sync = {
         // the stale pre-flush cache, sees the deleted record as "local-only",
         // and merges it back into the Firestore document — undoing the delete.
         this._lsWrite(key, val);
+        dropKey(key);
       } catch (e) {
         console.warn('[Sync] pre-flush error:', key, e.message);
         this._noteQueueFailure(key, e);
-        return; // stop on error, queue stays intact for _flushQueue()
+        if (isPerm(e)) continue;
+        return; // stop on transient error; already-succeeded keys were removed
       }
     }
-    localStorage.removeItem(this._pendingLsKey);
     this._emitUploadState();
     console.log('[Sync] Pre-flush done ✓');
   },
@@ -3056,22 +3103,46 @@ var Sync = {
       }
       return;
     }
+    const dropKey = (k) => {
+      if (typeof this._removeFromQueue === 'function') return this._removeFromQueue(k);
+      try {
+        const rest = this._getQueue().filter(e => e && e.key !== k);
+        if (!rest.length) localStorage.removeItem(this._pendingLsKey);
+        else localStorage.setItem(this._pendingLsKey, JSON.stringify(rest));
+      } catch {}
+    };
+    const isPerm = (err) => typeof this._isPermanentWriteError === 'function'
+      ? this._isPermanentWriteError(err)
+      : (String((err && err.code) || '').toLowerCase() === 'invalid-argument' || /exceeds the maximum allowed size/i.test(String((err && err.message) || err || '')));
     console.log(`[Sync] Flushing ${q.length} queued writes`);
+    let hadFailure = false;
     for (const { key, val } of q) {
+      if (this.NO_SYNC && this.NO_SYNC.has(key)) {
+        if (key === 'wt_price_history' && window.PriceHistorySync && typeof PriceHistorySync.enqueue === 'function' && Array.isArray(val) && val.length) {
+          try { PriceHistorySync.enqueue(val); } catch {}
+        }
+        dropKey(key);
+        continue;
+      }
       try {
         await this._writeKey(key, val);
+        dropKey(key);
       } catch (e) {
+        hadFailure = true;
         console.warn('[Sync] flush error:', key, e.message);
         this._noteQueueFailure(key, e);
         this._emitUploadState();
         try { if (typeof DB!=='undefined'&&DB.logError) DB.logError('SYNC-FLUSH-FAIL', '['+((typeof APP_VERSION!=='undefined'&&APP_VERSION.version)||'?')+'] '+key+': '+(e.code||'')+' '+(e.message||e)); } catch(_e){}
-        return; // stop on error, retry next time
+        if (isPerm(e)) continue;
+        return; // stop on transient error; already-succeeded keys were removed
       }
     }
-    localStorage.removeItem(this._pendingLsKey);
-    this._badge('online');
+    const hasExtra = typeof this._extraPending === 'function' && this._extraPending().length > 0;
+    if (!hadFailure && !this._getQueue().length && !hasExtra) {
+      this._badge('online');
+    }
     this._emitUploadState();
-    console.log('[Sync] Queue flushed ✓');
+    if (!hadFailure) console.log('[Sync] Queue flushed ✓');
   },
 
   // Force every pending debounced write to commit NOW and wait for it, then drain
@@ -3107,6 +3178,8 @@ var Sync = {
     try { if (this.ready && this._online && typeof this._flushPendingDeletes === 'function') await Promise.race([this._flushPendingDeletes(), timeout(5000)]); } catch {}
     // price changes live in their own durable queue (pricing-grouped-sync.js)
     try { if (window.PricingSync && PricingSync._flushPending) await Promise.race([PricingSync._flushPending(), timeout(5000)]); } catch {}
+    // price history syncs to Cloudflare D1 (price-history-sync.js)
+    try { if (window.PriceHistorySync && PriceHistorySync.flushPending) await Promise.race([PriceHistorySync.flushPending(), timeout(5000)]); } catch {}
     this._emitUploadState();
   },
 

@@ -44,3 +44,21 @@ CREATE TABLE IF NOT EXISTS device_logs (
 CREATE INDEX IF NOT EXISTS idx_logs_org_created ON device_logs (org_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_org_kind_created ON device_logs (org_id, kind, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_org_device_created ON device_logs (org_id, device_name, created_at DESC);
+
+
+-- Price history timeline (migrated off Firestore single-doc 1 MiB limit, 0 Firestore quota).
+CREATE TABLE IF NOT EXISTS price_history (
+  org_id          TEXT    NOT NULL,
+  id              TEXT    NOT NULL,
+  product_id      TEXT    NOT NULL DEFAULT '',
+  customer_id     TEXT    NOT NULL DEFAULT '',
+  shipping_method TEXT    NOT NULL DEFAULT '',
+  price           REAL    NOT NULL DEFAULT 0,
+  changed_at      TEXT    NOT NULL DEFAULT '',
+  payload_json    TEXT    NOT NULL DEFAULT '{}',
+  updated_at      INTEGER NOT NULL,
+  PRIMARY KEY (org_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ph_org_updated ON price_history (org_id, updated_at, id);
+CREATE INDEX IF NOT EXISTS idx_ph_org_changed ON price_history (org_id, changed_at DESC);

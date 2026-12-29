@@ -300,6 +300,9 @@ const DB = {
     if (key === this.K.USERS && window.UserSync) {
       try { UserSync.onLocalChange(_prevVal, val); } catch (e) { console.warn('[DB] UserSync.onLocalChange', e); }
     }
+    if (key === this.K.PRICE_HISTORY && window.PriceHistorySync) {
+      try { PriceHistorySync.onLocalChange(_prevVal, val); } catch (e) { console.warn('[DB] PriceHistorySync.onLocalChange', e); }
+    }
 
     this._cache[key] = val;                      // update cache immediately
 
@@ -1958,6 +1961,7 @@ const DB = {
         'wt_last_user', 'wt_restore_pending', 'wt_sync_pending', 'wt_sync_pending_deletes',
         'wt_sync_tombstones', 'wt_sync_sids', 'wt_device_label', 'wt_sync_delta_ts',
         'wt_pc_mirror_cfg', 'wt_toast_muted', 'wt_dark_mode', 'wt_cloud_log_queue',
+        'wt_ph_d1_pending', 'wt_ph_d1_cursor', 'wt_ph_d1_seeded',
       ]);
       const _allLs = [];
       for (let i = 0; i < localStorage.length; i++) {

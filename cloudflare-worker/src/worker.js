@@ -15,6 +15,8 @@
 //   GET    /orgs/:orgId/stats
 //   POST   /orgs/:orgId/logs
 //   GET    /orgs/:orgId/logs[?kind=&device=&user=&from=&to=&q=&limit=100&beforeTs=]
+//   POST   /orgs/:orgId/price-history
+//   GET    /orgs/:orgId/price-history[?since=0&afterId=&limit=500|?countOnly=1]
 
 const ALLOWED_KINDS = new Set([
   'image',        // payment slips, cheques, signed invoices
@@ -37,6 +39,7 @@ const ALLOWED_ORIGINS = new Set([
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MiB safety cap per file
 const ALLOWED_LOG_KINDS = new Set(['activity', 'login', 'error']);
 const MAX_LOG_BATCH = 50;
+const MAX_PRICE_HISTORY_BATCH = 200;
 const LOG_RETENTION_MS = 180 * 86400 * 1000; // 180 days
 const JWKS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 const ORG_RE = /^[a-z0-9-]{1,32}$/;
@@ -582,6 +585,132 @@ async function handleGetLogs(request, env, orgId) {
   }, 200);
 }
 
+// ── Price History (Cloudflare D1) ────────────────────────────────────────────
+
+async function handlePostPriceHistory(request, env, auth, orgId) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse(request, { error: 'Invalid JSON body' }, 400);
+  }
+  const items = Array.isArray(body?.items) ? body.items : [];
+  if (!items.length) {
+    return jsonResponse(request, { ok: true, orgId, accepted: 0, serverTime: Date.now() }, 200);
+  }
+  if (items.length > MAX_PRICE_HISTORY_BATCH) {
+    return jsonResponse(request, { error: `Batch too large (max ${MAX_PRICE_HISTORY_BATCH})` }, 400);
+  }
+
+  const now = Date.now();
+  const stmtSql =
+    `INSERT OR IGNORE INTO price_history
+       (org_id, id, product_id, customer_id, shipping_method, price, changed_at, payload_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+  const stmts = [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = clipStr(raw.id, 80);
+    if (!id || !ID_RE.test(id)) continue;
+
+    const productId      = clipStr(raw.productId ?? raw.product_id, 80);
+    const customerId     = clipStr(raw.customerId ?? raw.customer_id, 80);
+    const shippingMethod = clipStr(raw.shippingMethod ?? raw.shipping_method, 80);
+    const numPrice       = Number(raw.price);
+    const price          = Number.isFinite(numPrice) ? numPrice : 0;
+    const changedAt      = clipStr(raw.changedAt ?? raw.changed_at, 40);
+
+    const payloadObj = { ...raw, id, productId, customerId, shippingMethod, price, changedAt };
+    let payloadJson = '{}';
+    try {
+      payloadJson = JSON.stringify(payloadObj).slice(0, 4000);
+    } catch { payloadJson = '{}'; }
+
+    stmts.push(
+      env.FILES_DB.prepare(stmtSql).bind(
+        orgId, id, productId, customerId, shippingMethod, price, changedAt, payloadJson, now
+      )
+    );
+  }
+
+  if (stmts.length) {
+    if (typeof env.FILES_DB.batch === 'function') {
+      await env.FILES_DB.batch(stmts);
+    } else {
+      for (const s of stmts) await s.run();
+    }
+  }
+
+  return jsonResponse(request, {
+    ok: true,
+    orgId,
+    accepted: stmts.length,
+    serverTime: now,
+    uploadedBy: auth.email,
+  }, 200);
+}
+
+async function handleGetPriceHistory(request, env, orgId) {
+  const url = new URL(request.url);
+  if (url.searchParams.get('countOnly') === '1') {
+    const row = await env.FILES_DB.prepare(
+      'SELECT COUNT(*) AS count FROM price_history WHERE org_id = ?'
+    ).bind(orgId).first();
+    return jsonResponse(request, {
+      ok: true,
+      orgId,
+      count: Number(row?.count || 0),
+    }, 200);
+  }
+
+  const since   = Math.max(0, parseInt(url.searchParams.get('since') || '0', 10) || 0);
+  const afterId = clipStr(url.searchParams.get('afterId') || '', 80);
+  const limit   = Math.min(1000, Math.max(1, parseInt(url.searchParams.get('limit') || '500', 10) || 500));
+
+  const q = await env.FILES_DB.prepare(
+    `SELECT id, product_id, customer_id, shipping_method, price, changed_at, payload_json, updated_at
+     FROM price_history
+     WHERE org_id = ? AND (updated_at > ? OR (updated_at = ? AND id > ?))
+     ORDER BY updated_at ASC, id ASC
+     LIMIT ?`
+  ).bind(orgId, since, since, afterId, limit + 1).all();
+
+  const rows = q.results || [];
+  const hasMore = rows.length > limit;
+  const slice = hasMore ? rows.slice(0, limit) : rows;
+
+  const items = slice.map(r => {
+    let obj = {};
+    try { obj = JSON.parse(r.payload_json || '{}'); } catch { obj = {}; }
+    if (!obj || typeof obj !== 'object') obj = {};
+    return {
+      ...obj,
+      id: r.id,
+      productId: obj.productId ?? r.product_id ?? '',
+      customerId: obj.customerId ?? r.customer_id ?? '',
+      shippingMethod: obj.shippingMethod ?? r.shipping_method ?? '',
+      price: Number.isFinite(Number(obj.price)) ? Number(obj.price) : Number(r.price || 0),
+      changedAt: obj.changedAt ?? r.changed_at ?? '',
+    };
+  });
+
+  const last = slice.length ? slice[slice.length - 1] : null;
+  const nextSince   = last ? Number(last.updated_at || since) : since;
+  const nextAfterId = last ? String(last.id || '') : afterId;
+
+  return jsonResponse(request, {
+    ok: true,
+    orgId,
+    since,
+    nextSince,
+    nextAfterId,
+    hasMore,
+    count: items.length,
+    items,
+  }, 200);
+}
+
 // ── Main Fetch Entrypoint ────────────────────────────────────────────────────
 
 export async function handleRequest(request, env, opts = {}) {
@@ -596,8 +725,8 @@ export async function handleRequest(request, env, opts = {}) {
     return jsonResponse(request, { ok: true, service: 'wt-invoice-files', version: '1.0.0' });
   }
 
-  // Match /orgs/:orgId/manifest | /orgs/:orgId/stats | /orgs/:orgId/logs | /orgs/:orgId/files/:id
-  const orgMatch = /^\/orgs\/([^/]+)\/(manifest|stats|logs|files\/([^/]+))$/.exec(path);
+  // Match /orgs/:orgId/manifest | /orgs/:orgId/stats | /orgs/:orgId/logs | /orgs/:orgId/price-history | /orgs/:orgId/files/:id
+  const orgMatch = /^\/orgs\/([^/]+)\/(manifest|stats|logs|price-history|files\/([^/]+))$/.exec(path);
   if (!orgMatch) {
     return jsonResponse(request, { error: 'Not found' }, 404);
   }
@@ -639,6 +768,10 @@ export async function handleRequest(request, env, opts = {}) {
     if (resource === 'logs') {
       if (request.method === 'POST') return await handlePostLogs(request, env, auth, orgId);
       if (request.method === 'GET')  return await handleGetLogs(request, env, orgId);
+    }
+    if (resource === 'price-history') {
+      if (request.method === 'POST') return await handlePostPriceHistory(request, env, auth, orgId);
+      if (request.method === 'GET')  return await handleGetPriceHistory(request, env, orgId);
     }
     if (fileId) {
       if (request.method === 'PUT')    return await handlePutFile(request, env, auth, orgId, fileId);

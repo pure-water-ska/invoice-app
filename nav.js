@@ -270,6 +270,7 @@
                 loadScript('./user-sync.js', null, function(){});
               }, function(){});
               if (!window.CloudLogs) loadScript('./cloud-logs.js', null, function(){});
+              if (!window.PriceHistorySync) loadScript('./price-history-sync.js', null, function(){});
             }
             loadScript('./connection-status.js', function() {
               loadScript('./sync.js', afterSync, function() { onSDKError('sync.js'); });
