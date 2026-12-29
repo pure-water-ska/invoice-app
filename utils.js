@@ -165,9 +165,9 @@ const LZString = (function () {
 // ── End LZString ────────────────────────────────────────────────────────────
 
 const APP_VERSION = {
-  version: '1.0.284',
-  date: '2026-12-25T16:27:12.256Z',
-  label: 'v1.0.284 (25 ธ.ค. 2569)',
+  version: '1.0.285',
+  date: '2026-12-29T16:10:21.635Z',
+  label: 'v1.0.285 (29 ธ.ค. 2569)',
 };
 
 // Changelog — add new entry here when releasing a new version.
