@@ -136,7 +136,7 @@ section('printing no longer depends on the PDF step');
 section('the save always reaches its end');
 {
   t('PdfGen.run is time-boxed in saveInvoice', /withTimeout\(PdfGen\.run\(_pdfBody, _fn, invNumber\), 30000/.test(createSrc));
-  t('…and in saveInvoiceEdit', /withTimeout\(PdfGen\.run\(_ePdfBody, _eFn\), 30000/.test(createSrc));
+  t('…and in saveInvoiceEdit', /withTimeout\(PdfGen\.run\(_ePdfBody, _eFn, currentInvNum\), 30000/.test(createSrc));
   // The edit path had NO try/catch at all, so a rejection stranded it too.
   t('the edit path no longer awaits PdfGen bare', !/^\s*await PdfGen\.run\(_ePdfBody, _eFn\);$/m.test(createSrc));
   t('a PDF timeout is logged', /PdfGen\.run ' \+ \(_pdf\.timedOut \? 'TIMED OUT'/.test(createSrc));

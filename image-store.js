@@ -89,6 +89,21 @@
     return v + ' B';
   }
 
+  // Bound Firestore read/write awaits so quota-exhausted backoff or flaky networks
+  // never freeze image uploads/loads once R2 + local IDB already have the file.
+  const FIRESTORE_OP_TIMEOUT_MS = 5000;
+  function _withTimeout(promise, ms, label) {
+    if (typeof setTimeout !== 'function') return Promise.resolve(promise);
+    const limit = Number(ms) > 0 ? Number(ms) : FIRESTORE_OP_TIMEOUT_MS;
+    let timer = null;
+    return Promise.race([
+      Promise.resolve(promise).finally(() => { if (timer && typeof clearTimeout === 'function') clearTimeout(timer); }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label || 'firestore'} timed out after ${limit}ms`)), limit);
+      }),
+    ]);
+  }
+
   // ── Cloudflare R2 + D1 Worker Client ────────────────────────────────────────
   const R2 = {
     WORKER_URL,
@@ -319,9 +334,19 @@
           console.warn('[Images] R2 upload skipped/failed (will use Firestore fallback):', e.message || e);
         }
       }
+      if (r2Meta) {
+        _metaMem.set(id, {
+          hasR2: true,
+          r2Key: r2Meta.r2Key || '',
+          size: r2Meta.size || 0,
+          mime: r2Meta.mime || 'image/jpeg',
+          filename,
+          kind,
+        });
+      }
 
-      // 4. Write Firestore images/{id}
-      let remoteOK = false;
+      // 4. Write Firestore images/{id} (bounded by timeout so Firestore quota backoff never hangs uploads)
+      let fsOK = false;
       try {
         const col = _orgCol();
         if (col) {
@@ -344,9 +369,9 @@
                 _ts: Date.now(),
                 _by: (window.Sync && Sync._deviceId) || '',
               };
-          await col.doc(id).set(docPayload);
+          await _withTimeout(col.doc(id).set(docPayload), opts.firestoreTimeoutMs || FIRESTORE_OP_TIMEOUT_MS, 'images.set');
           if ((window.Sync && Sync.countWrite)) Sync.countWrite('images', 1);
-          remoteOK = true;
+          fsOK = true;
           _metaMem.set(id, {
             hasR2: !!r2Meta,
             r2Key: r2Meta ? r2Meta.r2Key : '',
@@ -356,8 +381,10 @@
             kind,
           });
         }
-      } catch (e) { console.warn('[Images] Firestore put failed (kept local):', e.message); }
+      } catch (e) { console.warn('[Images] Firestore put failed/timed out (kept R2/local):', e.message); }
 
+      // Remote durability is satisfied if EITHER R2 accepted the full-res file OR Firestore wrote the doc.
+      const remoteOK = !!r2Meta || fsOK;
       if (opts && opts.requireRemote && !remoteOK) {
         try { if (typeof IDB !== 'undefined' && IDB.images) await IDB.images.delete(id); } catch (e) {}
         _fullMem.delete(id);
@@ -368,11 +395,17 @@
     },
 
     // Store an invoice PDF page preview + optional full .pdf binary (for pdf-import & invoice-create).
-    // Writes tiny page thumbnail to Firestore `pdf_pages/{invNum}` and uploads full-res page + raw PDF to R2.
-    async storePdf(invoiceNumber, pageJpeg, pdfBlob, filename) {
+    // Writes tiny page thumbnail to Firestore `pdf_pages/{invNum}` (always pointing to the LATEST
+    // revision) and uploads full-res page + raw PDF to R2.
+    // When opts.editCount (number, e.g. 0, 1, 2) is provided, stores immutable per-revision R2 IDs
+    // (`pdf_{invNum}_E0`, `pdf_{invNum}_E1`, …) so editing never overwrites previous PDFs in R2
+    // or PC Auto-Mirror.
+    async storePdf(invoiceNumber, pageJpeg, pdfBlob, filename, opts = {}) {
       const safeNum = _safeId(invoiceNumber);
-      const r2PageId = 'pdfpage_' + safeNum;
-      const r2PdfId  = 'pdf_' + safeNum;
+      const hasRev = opts && typeof opts.editCount === 'number' && Number.isFinite(opts.editCount) && opts.editCount >= 0;
+      const revSuffix = hasRev ? ('_E' + Math.floor(opts.editCount)) : '';
+      const r2PageId = 'pdfpage_' + safeNum + revSuffix;
+      const r2PdfId  = 'pdf_' + safeNum + revSuffix;
       let pageThumb = pageJpeg || '';
       let pageR2 = null;
       let pdfR2  = null;
@@ -383,7 +416,7 @@
           pageR2 = await R2.uploadDataUrl(r2PageId, pageJpeg, {
             kind: 'pdf_page',
             invoiceNumber,
-            filename: `${safeNum}_page.jpg`,
+            filename: `${safeNum}${revSuffix}_page.jpg`,
           });
         } catch (e) { console.warn('[Images.storePdf] R2 page upload failed:', e.message || e); }
       }
@@ -394,7 +427,7 @@
             kind: 'pdf',
             mime: 'application/pdf',
             invoiceNumber,
-            filename: filename || `${safeNum}.pdf`,
+            filename: filename || `${safeNum}${revSuffix}.pdf`,
           });
         } catch (e) { console.warn('[Images.storePdf] R2 PDF upload failed:', e.message || e); }
       }
@@ -406,6 +439,7 @@
           uploadedAt: new Date().toISOString(),
           _by: Sync._deviceId || '',
         };
+        if (hasRev) docData.editCount = Math.floor(opts.editCount);
         if (pageR2) {
           docData.r2PageId = r2PageId;
           docData.r2PageKey = pageR2.r2Key;
@@ -414,14 +448,16 @@
         if (pdfR2) {
           docData.r2PdfId = r2PdfId;
           docData.r2PdfKey = pdfR2.r2Key;
-          docData.pdfFilename = filename || `${safeNum}.pdf`;
+          docData.pdfFilename = filename || `${safeNum}${revSuffix}.pdf`;
           docData.pdfSize = pdfR2.size || 0;
         }
         if (Sync.countWrite) Sync.countWrite('pdf_pages', 1);
-        await Sync._orgRef().collection('pdf_pages').doc(invoiceNumber).set(docData);
+        try {
+          await _withTimeout(Sync._orgRef().collection('pdf_pages').doc(invoiceNumber).set(docData), FIRESTORE_OP_TIMEOUT_MS, 'pdf_pages.set');
+        } catch (e) { console.warn('[Images] Firestore pdf_pages put failed/timed out (kept R2):', e.message); }
       }
 
-      return { pageR2, pdfR2 };
+      return { pageR2, pdfR2, r2PageId, r2PdfId };
     },
 
     // Read metadata for an img:<id> ref (from memory or Firestore).
@@ -432,7 +468,7 @@
       try {
         const col = _orgCol();
         if (col) {
-          const doc = await col.doc(id).get();
+          const doc = await _withTimeout(col.doc(id).get(), FIRESTORE_OP_TIMEOUT_MS, 'images.getMeta');
           if (doc.exists && doc.data()) {
             const d = doc.data();
             const meta = {
@@ -451,7 +487,8 @@
       return { hasR2: false, size: 0, mime: 'image/jpeg', filename: '', kind: 'image' };
     },
 
-    // Fast preview resolution — IDB / Firestore thumbnail ONLY, never downloads full-res from R2.
+    // Fast preview resolution — IDB / Firestore thumbnail first (zero R2 calls in normal flow),
+    // with automatic R2 fallback if Firestore doc wasn't written (e.g. uploaded during quota outage).
     async resolveThumb(value) {
       if (!value) return '';
       if (this.isInline(value)) return value;
@@ -470,7 +507,7 @@
       try {
         const col = _orgCol();
         if (col) {
-          const doc = await col.doc(id).get();
+          const doc = await _withTimeout(col.doc(id).get(), FIRESTORE_OP_TIMEOUT_MS, 'images.resolveThumb');
           if (doc.exists && doc.data()) {
             const d = doc.data();
             _metaMem.set(id, {
@@ -494,6 +531,32 @@
           }
         }
       } catch (e) { console.warn('[Images] Firestore resolveThumb failed', e.message); }
+
+      // Fallback: if Firestore thumbnail doc was missing (e.g. uploaded while Firestore quota
+      // was exhausted), fetch from R2 once, generate & cache thumbnail locally in IDB.
+      try {
+        const fullDataUrl = await R2.fetchDataUrl(id);
+        if (fullDataUrl) {
+          const thumb = await this.makeThumbnail(fullDataUrl, 360, 0.72);
+          _capPut(_fullMem, id, fullDataUrl, 16);
+          _capPut(_thumbMem, id, thumb, 48);
+          _metaMem.set(id, {
+            hasR2: true,
+            r2Key: '',
+            size: fullDataUrl.length,
+            mime: 'image/jpeg',
+            filename: '',
+            kind: 'image',
+          });
+          try {
+            if (typeof IDB !== 'undefined' && IDB.images) {
+              await IDB.images.set(THUMB_PREFIX + id, thumb);
+              await IDB.images.set(id, fullDataUrl);
+            }
+          } catch (e) {}
+          return thumb;
+        }
+      } catch (e) { /* not in R2 or offline */ }
       return '';
     },
 
@@ -520,9 +583,10 @@
         }
       } catch (e) {}
 
-      // Check Firestore metadata → if R2-backed, download from R2 on demand
+      // Check Firestore metadata → if R2-backed (or if Firestore doc is missing/timed out),
+      // download full-res from R2 on demand.
       const meta = await this.getMeta(value);
-      if (meta && meta.hasR2) {
+      if ((meta && meta.hasR2) || !meta || !meta.size) {
         try {
           const fullDataUrl = await R2.fetchDataUrl(id);
           if (fullDataUrl) {

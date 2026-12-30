@@ -1510,8 +1510,33 @@ async function scanR2Migration() {
       }
     });
 
-    // Inline base64 photos still inside versions / returns / cap_receipts
+    // Inline base64 photos still inside invoices / payments / versions / returns / cap_receipts
     const inlineItems = [];
+    if (typeof DB.getInvoices === 'function') {
+      (DB.getInvoices() || []).forEach(inv => {
+        if (inv && Images.isInline(inv.signedImage)) {
+          inlineItems.push({ source: 'invoice', id: inv.id, field: 'signedImage', kind: 'image', invoiceNumber: inv.invoiceNumber || '' });
+        }
+      });
+    }
+    if (typeof DB.getPayments === 'function') {
+      (DB.getPayments() || []).forEach(p => {
+        if (!p) return;
+        const invNum = p.invoiceNumber || '';
+        for (const field of ['transferImage', 'chequeImage', 'signedImage']) {
+          if (Images.isInline(p[field])) {
+            inlineItems.push({ source: 'payment', id: p.id, field, kind: 'image', invoiceNumber: invNum });
+          }
+        }
+        if (Array.isArray(p.imageHistory)) {
+          p.imageHistory.forEach((h, idx) => {
+            if (h && Images.isInline(h.image)) {
+              inlineItems.push({ source: 'payment_hist', id: p.id, idx, kind: 'image', invoiceNumber: invNum });
+            }
+          });
+        }
+      });
+    }
     (DB.getVersions() || []).forEach(v => {
       if (v && Images.isInline(v.image)) inlineItems.push({ source: 'version', id: v.id, kind: 'label' });
     });
@@ -1538,7 +1563,7 @@ async function scanR2Migration() {
         `<i class="bi bi-info-circle me-1"></i>พบทั้งหมด <strong>${_r2MigFmt(total)} รายการ</strong> ที่รอย้ายขึ้น Cloudflare R2:<br>` +
         `<span class="badge bg-light text-dark border mt-1 me-1">images/: ${_r2MigFmt(fsImages.length)}</span>` +
         `<span class="badge bg-light text-dark border mt-1 me-1">pdf_pages/: ${_r2MigFmt(fsPdfPages.length)}</span>` +
-        `<span class="badge bg-light text-dark border mt-1">ฉลาก/คืน/ฝา (inline): ${_r2MigFmt(inlineItems.length)}</span>`;
+        `<span class="badge bg-light text-dark border mt-1">รูป inline (ใบกำกับ/ชำระ/ฉลาก/คืน/ฝา): ${_r2MigFmt(inlineItems.length)}</span>`;
     }
   } catch (e) {
     sumEl.className = 'alert alert-danger small py-2 mb-3';
@@ -1680,11 +1705,47 @@ async function runR2MigrationBatch(batchSize = 20, opts = {}) {
       (item) => `กำลังย้าย pdf_pages/${item.invNum} → R2 (4× พร้อมกัน)...`
     );
 
-    // 3. Inline base64 in versions / returns / cap_receipts (sequential — shared arrays)
+    // 3. Inline base64 in invoices / payments / versions / returns / cap_receipts (sequential — shared arrays)
     while (!stopErr && !_r2MigPauseReq && migrated < target && _r2MigPlan.inlineItems.length > 0) {
       const item = _r2MigPlan.inlineItems[0];
       updateProg(`กำลังย้าย ${item.source} (${item.id}) → R2...`);
-      if (item.source === 'version') {
+      if (item.source === 'invoice' && typeof DB.getInvoices === 'function') {
+        const inv = (DB.getInvoices() || []).find(x => x.id === item.id);
+        if (inv && Images.isInline(inv[item.field])) {
+          const ref = await Images.store(inv[item.field], {
+            kind: 'image',
+            invoiceNumber: item.invoiceNumber || inv.invoiceNumber || '',
+            requireRemote: true,
+            filename: `signed_${inv.invoiceNumber || inv.id}.jpg`,
+          });
+          DB.updateInvoice(inv.id, { [item.field]: ref });
+        }
+      } else if (item.source === 'payment' && typeof DB.getPayments === 'function') {
+        const p = (DB.getPayments() || []).find(x => x.id === item.id);
+        if (p && Images.isInline(p[item.field])) {
+          const prefix = item.field === 'transferImage' ? 'transfer' : (item.field === 'chequeImage' ? 'cheque' : 'signed');
+          const ref = await Images.store(p[item.field], {
+            kind: 'image',
+            invoiceNumber: item.invoiceNumber || p.invoiceNumber || '',
+            requireRemote: true,
+            filename: `${prefix}_${p.invoiceNumber || p.id}.jpg`,
+          });
+          DB.updatePayment(p.id, { [item.field]: ref });
+        }
+      } else if (item.source === 'payment_hist' && typeof DB.getPayments === 'function') {
+        const p = (DB.getPayments() || []).find(x => x.id === item.id);
+        if (p && Array.isArray(p.imageHistory) && p.imageHistory[item.idx] && Images.isInline(p.imageHistory[item.idx].image)) {
+          const h = p.imageHistory[item.idx];
+          const ref = await Images.store(h.image, {
+            kind: 'image',
+            invoiceNumber: item.invoiceNumber || p.invoiceNumber || '',
+            requireRemote: true,
+            filename: `hist_${h.type || 'img'}_${p.invoiceNumber || p.id}_${item.idx + 1}.jpg`,
+          });
+          const nextHist = p.imageHistory.map((x, idx) => idx === item.idx ? { ...x, image: ref } : x);
+          DB.updatePayment(p.id, { imageHistory: nextHist });
+        }
+      } else if (item.source === 'version') {
         const v = (DB.getVersions() || []).find(x => x.id === item.id);
         if (v && Images.isInline(v.image)) {
           const ref = await Images.store(v.image, { kind: 'label', requireRemote: true, filename: `label_${v.id}.jpg` });

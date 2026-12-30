@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="./vendor/bootstrap.min.css">
 <link rel="stylesheet" href="./vendor/bootstrap-icons.min.css">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.0.286">
+<link rel="stylesheet" href="style.css?v=1.0.287">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.css">
 <style>
 .item-row td { vertical-align: middle; padding: 3px 4px; }
@@ -164,7 +164,7 @@
 <script src="./vendor/html2canvas.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
-<script src="utils.js?v=1.0.286"></script><script src="db.js?v=1.0.286"></script><script src="auth.js?v=1.0.286"></script><script src="nav.js?v=1.0.286"></script><script src="idb.js?v=1.0.286"></script><script src="image-store.js?v=1.0.286"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.287"></script><script src="db.js?v=1.0.287"></script><script src="auth.js?v=1.0.287"></script><script src="nav.js?v=1.0.287"></script><script src="idb.js?v=1.0.287"></script><script src="image-store.js?v=1.0.287"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.require();
 try { DB.init(); } catch(e) {
@@ -185,7 +185,7 @@ const PdfGen = {
     // so we must replicate print-equivalent layout rules here as screen CSS.
     return `<!DOCTYPE html><html lang="th"><head><meta charset="UTF-8">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.0.286">
+<link rel="stylesheet" href="style.css?v=1.0.287">
 <style>
 body{margin:0;padding:0;background:#fff;font-family:'Sarabun','TH Sarabun New',sans-serif}
 .no-print{display:none!important}
@@ -294,7 +294,7 @@ body{margin:0;padding:0;background:#fff;font-family:'Sarabun','TH Sarabun New',s
     return true;
   },
 
-  async run(bodyHtml, filename, invoiceNumber) {
+  async run(bodyHtml, filename, invoiceNumber, opts = {}) {
     try {
       const { blob, firstPageJpeg } = await this._buildBlob(bodyHtml);
 
@@ -310,14 +310,21 @@ body{margin:0;padding:0;background:#fff;font-family:'Sarabun','TH Sarabun New',s
         } catch(e) { console.warn('[PdfPage] hasPdfPage set failed:', e.message); }
       }
 
+      // Derive editCount from opts or filename (`_E{N}_`) for immutable per-revision R2 PDFs
+      const storeOpts = { ...(opts || {}) };
+      if (typeof storeOpts.editCount !== 'number' && typeof filename === 'string') {
+        const mRev = /_E(\d+)(?:_|\.)/.exec(filename);
+        if (mRev) storeOpts.editCount = parseInt(mRev[1], 10);
+      }
+
       // ── 2. Firestore pdf_pages (thumbnail) + Cloudflare R2 (full page & raw PDF) ──
       if (invoiceNumber && firstPageJpeg) {
         const uploadPage = async () => {
           if (!window.Sync?.ready) return; // called again after sync:ready if needed
           try {
             if (window.Images && typeof Images.storePdf === 'function') {
-              await Images.storePdf(invoiceNumber, firstPageJpeg, blob, filename);
-              console.log('[PdfPage] stored thumbnail in Firestore + full PDF/page in R2:', invoiceNumber);
+              await Images.storePdf(invoiceNumber, firstPageJpeg, blob, filename, storeOpts);
+              console.log('[PdfPage] stored thumbnail in Firestore + full PDF/page in R2:', invoiceNumber, storeOpts.editCount != null ? 'E' + storeOpts.editCount : '');
             } else {
               if ((window.Sync && Sync.countWrite)) Sync.countWrite('pdf_pages', 1);
               await Sync._orgRef().collection('pdf_pages').doc(invoiceNumber).set({
@@ -705,6 +712,14 @@ async function loadView(invNum) {
   if (_ap.fire) setTimeout(() => doPrint({ auto: true }), 800);
 }
 
+// Per-revision print counter (resets to 0 on each edit while lifetime printCount
+// + printHistory stay intact for audit). Legacy records without versionPrintCount
+// fall back to printCount so existing invoices behave cleanly.
+function _versionPrintCount(page) {
+  if (!page) return 0;
+  return typeof page.versionPrintCount === 'number' ? page.versionPrintCount : (page.printCount || 0);
+}
+
 async function doPrint(opts = {}) {
   let pages = DB.getCurrentPagesByNumber(currentInvNum);
   // The auto-print path fires 800 ms after loadView, and a Firestore snapshot landing
@@ -730,9 +745,10 @@ async function doPrint(opts = {}) {
     return;
   }
 
-  const reprintCount = pages[0].printCount || 0;  // count BEFORE this print
-  const editCount    = pages[0].editCount    || 0;
-  const printNum     = reprintCount + 1;
+  const editCount     = pages[0].editCount || 0;
+  const versionPrints = _versionPrintCount(pages[0]);  // prints of THIS revision BEFORE this print
+  const reprintCount  = versionPrints;                 // 0 = first print of this revision, 1 = reprint #1, ...
+  const printNum      = versionPrints + 1;
 
   const cfg        = DB.getSettings();
   const cust       = DB.getCustomers().find(c => c.id === pages[0].customerId);
@@ -771,12 +787,21 @@ async function doPrint(opts = {}) {
   // No web API distinguishes "printed" from "cancelled" (afterprint fires for both),
   // so a cancelled dialog still counts. That is deliberate: for an audit trail an
   // occasional over-count is safer than silently losing a real print.
-  const printRecord = { at: new Date().toISOString(), by: session.name, byUser: session.username };
+  const printRecord = { at: new Date().toISOString(), by: session.name, byUser: session.username, editCount };
   pages.forEach(p => {
     const history = [...(p.printHistory || []), printRecord];
-    DB.updateInvoice(p.id, { printCount: (p.printCount||0) + 1, printHistory: history });
+    DB.updateInvoice(p.id, {
+      printCount: (p.printCount || 0) + 1,
+      versionPrintCount: _versionPrintCount(p) + 1,
+      printHistory: history,
+    });
   });
-  DB.logActivity(session.userId, session.username, 'พิมพ์ใบกำกับ', { invoiceNumber: currentInvNum, reprintCount });
+  DB.logActivity(session.userId, session.username, 'พิมพ์ใบกำกับ', { invoiceNumber: currentInvNum, reprintCount, editCount });
+  // Refresh on-screen preview & print history immediately (without re-triggering auto-print)
+  try {
+    const _refreshed = DB.getCurrentPagesByNumber(currentInvNum);
+    if (_refreshed.length) renderPreview(_refreshed);
+  } catch (e) {}
   // Commit the updated print count to Firestore immediately; upload bar shows progress.
   try { if (window.Sync && typeof Sync.flushNow === 'function') Sync.flushNow(); } catch (e) {}
 
@@ -1605,7 +1630,7 @@ async function previewInvoice() {
       createdBy: session.name,
       createdByUser: session.username
     };
-    previewHtml += buildInvoicePage(tempPage, cust, cfg, pi + 1, chunks.length, 'Preview Only', existingMeta.printCount || 0, editCount);
+    previewHtml += buildInvoicePage(tempPage, cust, cfg, pi + 1, chunks.length, 'Preview Only', 0, editCount);
   });
 
   // Version mismatch warning
@@ -1623,6 +1648,27 @@ async function previewInvoice() {
         </div>
       </div>` : '';
 
+  const editReasonHtml = editMode ? `
+    <div class="card border-warning-subtle bg-light mb-3 mt-3">
+      <div class="card-body py-2 px-3">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-1 mb-1">
+          <label for="invEditReason" class="form-label fw-semibold small mb-0">
+            <i class="bi bi-chat-left-text me-1 text-warning"></i>เหตุผลการแก้ไข <span class="fw-normal text-muted">(ไม่บังคับ — เว้นว่างได้)</span>
+          </label>
+          <span class="text-muted" style="font-size:11px">บันทึกเป็นฉบับแก้ไขครั้งที่ ${editCount} (E${editCount})</span>
+        </div>
+        <input type="text" id="invEditReason" class="form-control form-control-sm" maxlength="200"
+               placeholder="เช่น แก้จำนวนสินค้า / แก้ราคาต่อหน่วย / ลูกค้าขอแก้ไข...">
+        <div class="d-flex flex-wrap gap-1 mt-1 align-items-center" style="font-size:11px">
+          <span class="text-muted">เลือกด่วน:</span>
+          <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" style="font-size:11px" onclick="document.getElementById('invEditReason').value='แก้จำนวนสินค้า'">แก้จำนวนสินค้า</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" style="font-size:11px" onclick="document.getElementById('invEditReason').value='แก้ราคาต่อหน่วย'">แก้ราคาต่อหน่วย</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" style="font-size:11px" onclick="document.getElementById('invEditReason').value='เปลี่ยนรายการ/ยี่ห้อ'">เปลี่ยนรายการ/ยี่ห้อ</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" style="font-size:11px" onclick="document.getElementById('invEditReason').value='ลูกค้าขอแก้ไข'">ลูกค้าขอแก้ไข</button>
+        </div>
+      </div>
+    </div>` : '';
+
   const actionBtns = editMode
     ? `<button class="btn btn-success btn-lg js-save-btn" data-print="0" onclick="saveInvoice(false)"><i class="bi bi-save me-1"></i>บันทึกการแก้ไข</button>
        <button class="btn btn-primary btn-lg js-save-btn" data-print="1" onclick="saveInvoice(true)"><i class="bi bi-printer me-1"></i>บันทึก & พิมพ์</button>`
@@ -1632,6 +1678,7 @@ async function previewInvoice() {
   document.getElementById('previewArea').innerHTML = `
     ${mismatchHtml}
     <div class="mb-2">${previewHtml}</div>
+    ${editReasonHtml}
     <div class="d-flex gap-2 mb-4 mt-3 flex-wrap">
       ${actionBtns}
       <button class="btn btn-outline-info" onclick="copyInvoiceImage()">
@@ -1832,6 +1879,15 @@ async function saveInvoice(shouldPrint = false) {
     chunks.push(activeItems.slice(i, i + ROWS_PER_PAGE));
   }
 
+  const _safeInvId = String(invNumber).replace(/[^A-Za-z0-9._-]/g, '_');
+  const _createCust = DB.getCustomerById(customerId);
+  const _createFn = [
+    PdfGen.sanitize(_createCust ? _createCust.name : 'unknown'),
+    PdfGen.sanitize(invNumber),
+    'E0',
+    'P1',
+  ].join('_') + '.pdf';
+
   chunks.forEach((chunk, pageIdx) => {
     DB.addInvoice({
       id: Utils.uuid(),
@@ -1858,7 +1914,10 @@ async function saveInvoice(shouldPrint = false) {
       // Which machine issued this — see DB.creatorDeviceFields(). Set once at creation and
       // never touched by edits, so it stays true even if another device re-pushes the doc.
       ...DB.creatorDeviceFields(),
-      printCount: 0
+      printCount: 0,
+      versionPrintCount: 0,
+      latestPdfId: 'pdf_' + _safeInvId + '_E0',
+      latestPdfFilename: _createFn,
     });
   });
 
@@ -1912,7 +1971,7 @@ async function saveInvoice(shouldPrint = false) {
       _pdfBody += buildInvoicePage(pg, _cust, _cfg, pg.page, _pgs.length, ct, 0, 0);
     });
   });
-  const _fn = PdfGen.sanitize(_cust ? _cust.name : 'unknown') + '_' + PdfGen.sanitize(invNumber) + '.pdf';
+  const _fn = _createFn;
   // If Sync not yet ready, schedule a retry push once it initialises so the
   // invoice reaches Firestore even when saved immediately after page load.
   const _syncReadyAtSave = window.Sync?.ready;
@@ -2160,16 +2219,36 @@ async function saveInvoiceEdit(shouldPrint = false) {
   const existingPages = DB.getInvoices().filter(i => i.invoiceNumber === currentInvNum);
   const currentPages  = DB.getCurrentPagesByNumber(currentInvNum);
   const meta          = currentPages[0] || existingPages[0] || {};
-  const newEditCount  = (meta.editCount || 0) + 1;
+  const prevEditCount = meta.editCount || 0;
+  const newEditCount  = prevEditCount + 1;
+  const editReason    = (document.getElementById('invEditReason')?.value || '').trim().slice(0, 200);
+  const _safeEditInv  = String(currentInvNum).replace(/[^A-Za-z0-9._-]/g, '_');
+  const _editCustObj  = DB.getCustomerById(customerId);
+  const _prevCustObj  = DB.getCustomerById(meta.customerId || customerId);
+  const _prevPdfId    = meta.latestPdfId || ('pdf_' + _safeEditInv);
+  const _prevPdfFn    = meta.latestPdfFilename || (
+    [PdfGen.sanitize(_prevCustObj ? _prevCustObj.name : 'unknown'), PdfGen.sanitize(currentInvNum), `E${prevEditCount}`].join('_') + '.pdf'
+  );
+  const _nextPdfId    = 'pdf_' + _safeEditInv + '_E' + newEditCount;
+  const _nextPdfFn    = [
+    PdfGen.sanitize(_editCustObj ? _editCustObj.name : 'unknown'),
+    PdfGen.sanitize(currentInvNum),
+    `E${newEditCount}`,
+    'P1',
+  ].join('_') + '.pdf';
   // Snapshot the full pre-edit invoice (all CURRENT pages) into the history entry —
   // the old data is preserved here, not by leaving the old page record behind, which
   // is what caused amounts to sometimes stay stuck at the old value everywhere
   // ("amount shown must be the latest") when the old record's Firestore delete
   // silently missed (see the explicit cleanup below).
   const editHistory   = [...(meta.editHistory || []), {
-    at:     new Date().toISOString(),
-    by:     session.name,
-    byUser: session.username,
+    at:                  new Date().toISOString(),
+    by:                  session.name,
+    byUser:              session.username,
+    reason:              editReason,
+    previousEditCount:   prevEditCount,
+    previousPdfId:       _prevPdfId,
+    previousPdfFilename: _prevPdfFn,
     previous: {
       totalAmount:    parseFloat(meta.totalAmount) || 0,
       customerId:     meta.customerId,
@@ -2216,10 +2295,13 @@ async function saveInvoiceEdit(shouldPrint = false) {
     issuedAt,
     createdBy:      meta.createdBy      || session.name,
     createdByUser:  meta.createdByUser  || session.username,
-    printCount:     meta.printCount     || 0,
-    printHistory:   meta.printHistory   || [],
-    editCount:      newEditCount,
-    editHistory
+    printCount:        meta.printCount     || 0,
+    versionPrintCount: 0,
+    printHistory:      meta.printHistory   || [],
+    editCount:         newEditCount,
+    editHistory,
+    latestPdfId:       _nextPdfId,
+    latestPdfFilename: _nextPdfFn
   }));
   // Suppress conflict banner for our own save — the sync:updated that fires
   // after this write is our own echo, not a concurrent change from another device.
@@ -2308,7 +2390,7 @@ async function saveInvoiceEdit(shouldPrint = false) {
     });
   });
   _deductReturnIds = [];
-  DB.logActivity(session.userId, session.username, 'แก้ไขใบกำกับ', { invoiceNumber: currentInvNum, editCount: newEditCount });
+  DB.logActivity(session.userId, session.username, 'แก้ไขใบกำกับ', { invoiceNumber: currentInvNum, editCount: newEditCount, reason: editReason || '' });
 
   // Auto-save PDF
   const _ePgs  = DB.getInvoices().filter(i => i.invoiceNumber === currentInvNum);
@@ -2321,7 +2403,7 @@ async function saveInvoiceEdit(shouldPrint = false) {
       _ePdfBody += buildInvoicePage(pg, _eCust, _eCfg, pg.page, _ePgs.length, ct, 0, newEditCount);
     });
   });
-  const _eFn = PdfGen.sanitize(_eCust ? _eCust.name : 'unknown') + '_' + PdfGen.sanitize(currentInvNum) + '.pdf';
+  const _eFn = _nextPdfFn;
   // Commit edits to Firestore immediately before navigating; upload bar shows progress.
   try { if (window.Sync && typeof Sync.flushNow === 'function') Sync.flushNow(); } catch (e) {}
   // Armed BEFORE the PDF step, same as saveInvoice() — and for the same reason. This
@@ -2332,7 +2414,7 @@ async function saveInvoiceEdit(shouldPrint = false) {
     : 'invoice-create.html?view=' + encodeURIComponent(currentInvNum);
 
   Utils.showAlert('<i class="bi bi-hourglass-split me-1"></i>กำลังสร้าง PDF...', 'info');
-  const _ePdf = await Utils.withTimeout(PdfGen.run(_ePdfBody, _eFn), 30000, 'PdfGen.run (edit)');
+  const _ePdf = await Utils.withTimeout(PdfGen.run(_ePdfBody, _eFn, currentInvNum), 30000, 'PdfGen.run (edit)');
   if (_ePdf.ok) {
     try { sessionStorage.setItem('freshPdf', JSON.stringify({ inv: currentInvNum, file: _eFn })); } catch(e) {}
   } else {
@@ -2346,6 +2428,28 @@ async function saveInvoiceEdit(shouldPrint = false) {
   setTimeout(() => { location.href = _eUrl; }, 1500);
 }
 
+async function downloadRevisionPdf(r2Id, filename, btn) {
+  if (!r2Id || !window.R2 || typeof R2.downloadFile !== 'function') {
+    Utils.showAlert('ไม่พบข้อมูล PDF ฉบับนี้ในระบบ R2', 'warning');
+    return;
+  }
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังโหลด...';
+  }
+  try {
+    await R2.downloadFile(r2Id, filename || (r2Id + '.pdf'));
+  } catch (e) {
+    Utils.showAlert('ไม่พบไฟล์ PDF ฉบับนี้บน R2 (อาจเป็นบิลที่แก้ไขก่อนเปิดระบบเก็บ PDF แยกฉบับ)', 'warning');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+    }
+  }
+}
+
 function buildHistorySection(page) {
   const ph = page.printHistory || [];
   const eh = page.editHistory  || [];
@@ -2353,18 +2457,31 @@ function buildHistorySection(page) {
   const pc = page.printCount   || 0;
   if (!ph.length && !eh.length) return '';
 
+  const escAttr = s => String(s || '').replace(/&/g, '&amp;').replace(/'/g, '&#39;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const escHtml = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
   // "New" total for entry i = the total it changed INTO = the next entry's
   // "previous" total, or (for the latest edit) the invoice's current total.
   const editRows = eh.map((e, i) => {
     const newTotal = (i + 1 < eh.length) ? eh[i + 1].previous?.totalAmount : parseFloat(page.totalAmount) || 0;
     const collapseId = `editHist-${page.id}-${i}`;
+    const prevRev = typeof e.previousEditCount === 'number' ? e.previousEditCount : i;
+    const pdfBtn = e.previousPdfId
+      ? `<button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2 ms-1 no-print" style="font-size:11px"
+           onclick="downloadRevisionPdf('${escAttr(e.previousPdfId)}','${escAttr(e.previousPdfFilename || (e.previousPdfId + '.pdf'))}',this)">
+           <i class="bi bi-file-earmark-pdf text-danger me-1"></i>PDF เดิม (E${prevRev})
+         </button>`
+      : '';
+    const reasonHtml = e.reason
+      ? `<div class="text-secondary mt-1" style="font-size:12px"><i class="bi bi-chat-left-text me-1"></i>เหตุผล: ${escHtml(e.reason)}</div>`
+      : '';
     const amountHtml = e.previous ? `
       <span class="text-muted text-decoration-line-through">฿${Utils.formatNumber(e.previous.totalAmount)}</span>
       <i class="bi bi-arrow-right mx-1"></i>
       <span class="fw-semibold text-dark">฿${Utils.formatNumber(newTotal)}</span>
       <button type="button" class="btn btn-link btn-sm p-0 ms-2 no-print" data-bs-toggle="collapse" data-bs-target="#${collapseId}">
         ดูรายการเดิม <i class="bi bi-chevron-down"></i>
-      </button>` : '';
+      </button>${pdfBtn}` : pdfBtn;
     const itemsHtml = (e.previous && e.previous.items && e.previous.items.length) ? `
       <div class="collapse mt-1" id="${collapseId}">
         <table class="table table-sm mb-0">
@@ -2382,6 +2499,7 @@ function buildHistorySection(page) {
         </div>
         <div>${amountHtml}</div>
       </div>
+      ${reasonHtml}
       ${itemsHtml}
     </li>`;
   }).join('');
@@ -2389,15 +2507,23 @@ function buildHistorySection(page) {
   const printRows = ph.map((p, i) => `
     <li class="small text-muted py-1 border-bottom">
       <i class="bi bi-printer text-primary me-1"></i>
-      <strong>ครั้งที่ ${i + 1}</strong> &nbsp;${Utils.formatDateTimeTH(p.at)} — ${p.by} (${p.byUser})
+      <strong>ครั้งที่ ${i + 1}</strong>${p.editCount > 0 ? ` <span class="badge bg-light text-dark border">ฉบับแก้ไข ${p.editCount}</span>` : ''} &nbsp;${Utils.formatDateTimeTH(p.at)} — ${p.by} (${p.byUser})
     </li>`).join('');
+
+  const latestPdfBtn = page.latestPdfId
+    ? `<button type="button" class="btn btn-outline-primary btn-sm py-0 px-2 ms-auto no-print" style="font-size:12px"
+         onclick="downloadRevisionPdf('${escAttr(page.latestPdfId)}','${escAttr(page.latestPdfFilename || (page.latestPdfId + '.pdf'))}',this)">
+         <i class="bi bi-file-earmark-pdf me-1"></i>PDF ล่าสุด (E${ec})
+       </button>`
+    : '';
 
   return `
     <div class="card mt-3 no-print">
-      <div class="card-header bg-light py-2 d-flex align-items-center gap-2 fw-semibold">
+      <div class="card-header bg-light py-2 d-flex align-items-center gap-2 flex-wrap fw-semibold">
         <i class="bi bi-clock-history text-primary"></i>ประวัติใบกำกับ
         ${ec > 0 ? `<span class="badge bg-warning text-dark ms-1">แก้ไข ${ec} ครั้ง</span>` : ''}
         ${pc > 0 ? `<span class="badge bg-info text-dark ms-1">พิมพ์ ${pc} ครั้ง</span>` : ''}
+        ${latestPdfBtn}
       </div>
       <div class="card-body py-2 row g-3">
         ${eh.length ? `
@@ -2428,8 +2554,11 @@ async function renderPreview(pages) {
   const paid = DB.getInvoicePaidAmount(firstPage.invoiceNumber, firstPage.customerId);
   const total = parseFloat(firstPage.totalAmount) || 0;
   const remaining = total - paid;
-  const editCount   = firstPage.editCount   || 0;
-  const reprintCount = firstPage.printCount || 0;
+  const editCount    = firstPage.editCount || 0;
+  // View screen displays actual reprints already done for THIS revision (not the next print's number):
+  //   0 or 1 print  → 0 (no พิมพ์ซ้ำ)
+  //   2 prints      → 1 (พิมพ์ซ้ำครั้งที่ 1)
+  const reprintCount = Math.max(0, _versionPrintCount(firstPage) - 1);
 
   // When the balance only differs because the invoice was edited after it was paid,
   // say so — otherwise the bar reads as though the customer still owes (or is owed)

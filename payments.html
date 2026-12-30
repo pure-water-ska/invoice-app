@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="./vendor/bootstrap.min.css">
 <link rel="stylesheet" href="./vendor/bootstrap-icons.min.css">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.0.286">
+<link rel="stylesheet" href="style.css?v=1.0.287">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.css">
 <style>
 .img-thumb     { max-height:140px; border-radius:6px; border:1px solid #dee2e6; cursor:pointer; }
@@ -742,7 +742,7 @@
 <script src="./vendor/html2canvas.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script src="utils.js?v=1.0.286"></script><script src="db.js?v=1.0.286"></script><script src="auth.js?v=1.0.286"></script><script src="nav.js?v=1.0.286"></script><script src="idb.js?v=1.0.286"></script><script src="image-store.js?v=1.0.286"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.287"></script><script src="db.js?v=1.0.287"></script><script src="auth.js?v=1.0.287"></script><script src="nav.js?v=1.0.287"></script><script src="idb.js?v=1.0.287"></script><script src="image-store.js?v=1.0.287"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.require();
 DB.init();
@@ -994,12 +994,12 @@ function _loadDrvImages() {
 async function _uploadPaymentImages(p) {
   const ts = Date.now();
   const inv = p.invoiceNumber || 'x';
-  if (p.transferImage) p.transferImage = await _drvUpload(p.transferImage, `transfer_${inv}_${ts}.jpg`);
-  if (p.chequeImage)   p.chequeImage   = await _drvUpload(p.chequeImage,   `cheque_${inv}_${ts}.jpg`);
+  if (p.transferImage) p.transferImage = await _drvUpload(p.transferImage, `transfer_${inv}_${ts}.jpg`, inv);
+  if (p.chequeImage)   p.chequeImage   = await _drvUpload(p.chequeImage,   `cheque_${inv}_${ts}.jpg`, inv);
   // signedImage is stored on the invoice record, not per-payment — skip here
   if (Array.isArray(p.imageHistory)) {
     for (const h of p.imageHistory) {
-      if (h.image) h.image = await _drvUpload(h.image, `hist_${h.type}_${inv}_${ts}.jpg`);
+      if (h.image) h.image = await _drvUpload(h.image, `hist_${h.type}_${inv}_${ts}.jpg`, inv);
     }
   }
   return p;
@@ -2249,7 +2249,7 @@ async function confirmImageUpdate() {
     try { _finalB64 = await Utils.compressImage(_imgUpdateFile, _imgMaxPx(type), IMG_QUALITY); }
     catch (e) { /* keep the preview copy rather than losing the user's upload */ }
   }
-  const imgSrc = await _drvUpload(_finalB64, `img_${type}_${payId}_${Date.now()}.jpg`);
+  const imgSrc = await _drvUpload(_finalB64, `img_${type}_${payId}_${Date.now()}.jpg`, invNum);
 
   const histEntry = {
     id:        Utils.uuid(),
@@ -2307,7 +2307,7 @@ async function uploadSignedInvoice(invNum, inputEl) {
     // Always offload via _drvUpload — Drive when configured, else the image-store
     // (so the base64 doesn't sit inside the invoice record / in-memory cache).
     if (signedSrc.startsWith('data:')) {
-      try { signedSrc = await _drvUpload(signedSrc, `signed_${invNum}_${Date.now()}.jpg`); } catch {}
+      try { signedSrc = await _drvUpload(signedSrc, `signed_${invNum}_${Date.now()}.jpg`, invNum); } catch {}
     }
     DB.updateInvoice(inv.id, { signedImage: signedSrc });
     DB.logActivity(session.userId, session.username, 'บันทึกรูปใบกำกับเซ็น', { invoiceNumber: invNum });
