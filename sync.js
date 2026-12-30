@@ -158,14 +158,24 @@ var Sync = {
       this._wstatsDirty = true;
       if (!this._wstatsTimer) {
         this._wstatsTimer = setTimeout(() => {
+          if (typeof this._flushWstatsNow === 'function') { this._flushWstatsNow(); return; }
           this._wstatsTimer = null;
           if (!this._wstatsDirty) return;
           this._wstatsDirty = false;
-          // setLocalOnly: cache + HDD/localStorage, never a push. NO_SYNC covers the key
-          // as well, so this is belt and braces on purpose.
           try { if (typeof DB !== 'undefined') DB.setLocalOnly('wt_write_stats', this._wstats); } catch (e) {}
         }, 4000);
       }
+    } catch (e) {}
+  },
+
+  _flushWstatsNow() {
+    try {
+      if (this._wstatsTimer) { clearTimeout(this._wstatsTimer); this._wstatsTimer = null; }
+      if (!this._wstatsDirty || !this._wstats) return;
+      this._wstatsDirty = false;
+      // setLocalOnly: cache + HDD/localStorage, never a push. NO_SYNC covers the key
+      // as well, so this is belt and braces on purpose.
+      if (typeof DB !== 'undefined') DB.setLocalOnly('wt_write_stats', this._wstats);
     } catch (e) {}
   },
 
@@ -472,6 +482,17 @@ var Sync = {
   _MAX_AUTO_TOMBSTONE: 3,
 
   _recordDocDeletions(key, prevVal, nextVal) {
+    // Early-save guard for COLLECTIONS (invoices/payments): if a user saves before
+    // _pullAll() finishes seeding _lastSyncedRecs, seed from the pre-mutation prevVal
+    // here so _writeKey() diffs ONLY the modified record instead of re-writing all
+    // ~2,000+ records (observed burning 15,000+ Firestore writes/day).
+    const colName = this.COLLECTIONS && this.COLLECTIONS[key];
+    if (colName && Array.isArray(prevVal) && prevVal.length > 0 &&
+        (!this._lastSyncedRecs || !this._lastSyncedRecs[colName] || this._lastSyncedRecs[colName].size === 0)) {
+      if (typeof this._seedRecFingerprints === 'function') {
+        this._seedRecFingerprints(colName, prevVal, key);
+      }
+    }
     const docName = this.DOCUMENTS[key];
     if (!docName) return;                 // not a synced DOCUMENT
     if (this.NO_SYNC.has(key)) return;    // local-only (logs, errors)
@@ -1020,6 +1041,10 @@ var Sync = {
           }
         }
       }
+      if (typeof this._flushWstatsNow === 'function') this._flushWstatsNow();
+    });
+    window.addEventListener('pagehide', () => {
+      if (typeof this._flushWstatsNow === 'function') this._flushWstatsNow();
     });
 
     // Warn before refresh/close while an upload is still in flight — the
@@ -1571,6 +1596,34 @@ var Sync = {
     localStorage.setItem(this._lastSyncKey, new Date().toISOString());
   },
 
+  // ── Seed per-record fingerprints for COLLECTIONS without Firestore reads ──
+  // Prevents full-collection re-writes (~2,000–2,300 writes per single save!) when
+  // _pullAll() skips reading Firestore via Session Guard or the 5-min COL_SKIP_MS path.
+  // Safety: never mask records currently waiting in wt_sync_pending.
+  _seedRecFingerprints(colName, arr, lsKey, extraSkipIds) {
+    if (!colName || !Array.isArray(arr) || !arr.length) return;
+    const skip = new Set(extraSkipIds || []);
+    if (lsKey && typeof this._getQueue === 'function') {
+      try {
+        const queued = this._getQueue().find(e => e && e.key === lsKey);
+        if (queued) {
+          // Legacy queue entry without changedIds: leave unseeded so all changes flush safely.
+          if (!Array.isArray(queued.changedIds)) return;
+          for (const id of queued.changedIds) skip.add(id);
+        }
+      } catch {}
+    }
+    if (!this._lastSyncedRecs) this._lastSyncedRecs = {};
+    if (!this._lastSyncedRecs[colName]) this._lastSyncedRecs[colName] = new Map();
+    const fpMap = this._lastSyncedRecs[colName];
+    for (const r of arr) {
+      if (!r || !r.id || skip.has(r.id)) continue;
+      if (fpMap.has(r.id)) continue;
+      const { _by, _ts, ...rc } = r;
+      fpMap.set(r.id, JSON.stringify(rc));
+    }
+  },
+
   // ── Seed _serverIds / _pullIds from localStorage without Firestore reads ────
   // Called by the session-guard skip in _pullAll() so the listener and _writeKey()
   // can still detect deletions correctly on this page.
@@ -1593,6 +1646,9 @@ var Sync = {
           // _pullAll(), not yet pushed) must not be in _pullIds or the listener will treat their
           // absence from Firestore as "deleted on another device" and wipe them.
           this._pullIds[colName] = this._loadSavedPullIds(colName);
+          // Seed _lastSyncedRecs so the first save on this page diffs only changed records
+          // instead of re-writing all ~2,000+ records in the collection.
+          this._seedRecFingerprints(colName, localArr, lsKey);
         }
       } catch {}
     }
@@ -1867,6 +1923,8 @@ var Sync = {
             // Must NOT use local `ids` here: local-only records not yet in Firestore would be
             // treated as "deleted on another device" if they appear in _pullIds but not in the listener.
             this._pullIds[colName] = this._loadSavedPullIds(colName);
+            // Seed _lastSyncedRecs so the first save after a skipped pull diffs only changed records.
+            this._seedRecFingerprints(colName, localArr, lsKey);
           }
         } catch {}
         return;
@@ -2588,6 +2646,17 @@ var Sync = {
               }
             }
           } catch {}
+          // Record fingerprints for server-confirmed records (fsArr, not localOnly)
+          // so subsequent saves on this PC don't echo remote updates back to Firestore.
+          if (!this._lastSyncedRecs) this._lastSyncedRecs = {};
+          if (!this._lastSyncedRecs[colName]) this._lastSyncedRecs[colName] = new Map();
+          const _lfp = this._lastSyncedRecs[colName];
+          for (const r of fsArr) {
+            if (!r || !r.id) continue;
+            const { _by, _ts, ...rc } = r;
+            _lfp.set(r.id, JSON.stringify(rc));
+          }
+          for (const rid of removedIds) _lfp.delete(rid);
           this._lsWrite(lsKey, finalArr);
           if ((typeof DB !== 'undefined')) DB.invalidate(lsKey);
           // Suppress the toast on the very first server snapshot after the listener
@@ -2634,12 +2703,32 @@ var Sync = {
     // "Page closed before upload" says nothing about WHY it hadn't uploaded — keep an
     // earlier real error (e.g. quota) rather than hiding it behind that.
     if (reason && reason.kind === 'unload' && prev && prev.reason && prev.reason.kind === 'error') why = prev.reason;
+    let changedIds;
+    const _colName = this.COLLECTIONS && this.COLLECTIONS[key];
+    if (_colName && Array.isArray(val) && this._lastSyncedRecs && this._lastSyncedRecs[_colName] && this._lastSyncedRecs[_colName].size > 0) {
+      // Only narrow to changedIds when there is no legacy (un-narrowed) prev entry.
+      if (!prev || Array.isArray(prev.changedIds)) {
+        const fpMap = this._lastSyncedRecs[_colName];
+        const dirty = new Set(prev && Array.isArray(prev.changedIds) ? prev.changedIds : []);
+        for (const r of val) {
+          if (!r || !r.id) continue;
+          const prevFp = fpMap.get(r.id);
+          if (prevFp === undefined) { dirty.add(r.id); continue; }
+          const { _by, _ts, ...rc } = r;
+          if (JSON.stringify(rc) !== prevFp) dirty.add(r.id);
+        }
+        changedIds = Array.from(dirty);
+      }
+    } else if (prev && Array.isArray(prev.changedIds)) {
+      changedIds = prev.changedIds;
+    }
     const entry = { key, val, ts: now,
       // Re-queuing the same key replaces its entry; keep when it FIRST started waiting,
       // or the panel would say "since 10:15" for data waiting since 09:42.
       since: (prev && (prev.since || prev.ts)) || now,
       reason: why,
       attempts: (prev && prev.attempts) || 0 };
+    if (changedIds !== undefined) entry.changedIds = changedIds;
     if (i >= 0) q[i] = entry; else q.push(entry);
     try { localStorage.setItem(this._pendingLsKey, JSON.stringify(q)); } catch {}
     this._badge('pending');
@@ -3060,7 +3149,7 @@ var Sync = {
       ? this._isPermanentWriteError(err)
       : (String((err && err.code) || '').toLowerCase() === 'invalid-argument' || /exceeds the maximum allowed size/i.test(String((err && err.message) || err || '')));
     console.log(`[Sync] Pre-flush: ${q.length} queued writes`);
-    for (const { key, val } of q) {
+    for (const { key, val, changedIds } of q) {
       // Purge keys moved off Firestore (e.g. legacy wt_price_history stuck >1 MiB)
       if (this.NO_SYNC && this.NO_SYNC.has(key)) {
         if (key === 'wt_price_history' && window.PriceHistorySync && typeof PriceHistorySync.enqueue === 'function' && Array.isArray(val) && val.length) {
@@ -3068,6 +3157,16 @@ var Sync = {
         }
         dropKey(key);
         continue;
+      }
+      // Pre-flush runs BEFORE _pullAll() when _lastSyncedRecs is empty. If the queued
+      // entry recorded exact changedIds, seed fingerprints for all OTHER records in val
+      // so _writeKey() writes only the dirty record(s) instead of all ~2,000+ docs.
+      const _preCol = this.COLLECTIONS && this.COLLECTIONS[key];
+      if (_preCol && Array.isArray(val) && Array.isArray(changedIds) &&
+          (!this._lastSyncedRecs || !this._lastSyncedRecs[_preCol] || this._lastSyncedRecs[_preCol].size === 0)) {
+        if (typeof this._seedRecFingerprints === 'function') {
+          this._seedRecFingerprints(_preCol, val, null, changedIds);
+        }
       }
       try {
         await this._writeKey(key, val);
@@ -3180,6 +3279,7 @@ var Sync = {
     try { if (window.PricingSync && PricingSync._flushPending) await Promise.race([PricingSync._flushPending(), timeout(5000)]); } catch {}
     // price history syncs to Cloudflare D1 (price-history-sync.js)
     try { if (window.PriceHistorySync && PriceHistorySync.flushPending) await Promise.race([PriceHistorySync.flushPending(), timeout(5000)]); } catch {}
+    if (typeof this._flushWstatsNow === 'function') this._flushWstatsNow();
     this._emitUploadState();
   },
 

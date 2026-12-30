@@ -2344,6 +2344,9 @@ function runWriteStatsCheck() {
   } catch (e) {}
   L.push('');
 
+  // Flush any buffered write counts on this page before reading wt_write_stats.
+  try { if (window.Sync && typeof Sync._flushWstatsNow === 'function') Sync._flushWstatsNow(); } catch (e) {}
+
   let all = null;
   // See Sync._loadWstats: DB._getArray does not exist, so this always threw into the
   // catch and the report always claimed there was no data.
@@ -2370,16 +2373,27 @@ function runWriteStatsCheck() {
 
   // A per-day total far above what the day's work can explain is the signal worth acting
   // on; the label beside it says which path to look at.
-  const today = all[days[0]] || {};
-  const biggest = Object.keys(today).filter(k => k !== '_total')
-    .sort((a, b) => today[b] - today[a])[0];
+  const todayKey = (window.Sync && typeof Sync._wstatsToday === 'function')
+    ? Sync._wstatsToday()
+    : new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const latestDay = days[0];
+  const latest = all[latestDay] || {};
+  const biggest = Object.keys(latest).filter(k => k !== '_total')
+    .sort((a, b) => latest[b] - latest[a])[0];
   L.push('สรุป:');
-  if (!biggest) {
+  if (latestDay !== todayKey) {
+    if (biggest) {
+      L.push('  ยังไม่มีการเขียนวันนี้ (' + todayKey + ') · ล่าสุดที่มีการเขียนคือ ' + latestDay +
+        ' — ตัวที่กินมากสุดคือ "' + biggest + '" (' + latest[biggest].toLocaleString() + ' ครั้ง)');
+    } else {
+      L.push('  ยังไม่มีการเขียนวันนี้ (' + todayKey + ')');
+    }
+  } else if (!biggest) {
     L.push('  ยังไม่มีการเขียนวันนี้');
-  } else if ((today._total || 0) >= 20000) {
-    L.push('  ⚠️ โควต้าวันนี้เต็ม — ตัวที่กินมากสุดคือ "' + biggest + '" (' + today[biggest].toLocaleString() + ')');
+  } else if ((latest._total || 0) >= 20000) {
+    L.push('  ⚠️ โควต้าวันนี้เต็ม — ตัวที่กินมากสุดคือ "' + biggest + '" (' + latest[biggest].toLocaleString() + ')');
   } else {
-    L.push('  ตัวที่กินมากสุดวันนี้: "' + biggest + '" (' + today[biggest].toLocaleString() + ' ครั้ง)');
+    L.push('  ตัวที่กินมากสุดวันนี้: "' + biggest + '" (' + latest[biggest].toLocaleString() + ' ครั้ง)');
   }
   L.push('  หมายเหตุ: นับจากเครื่องนี้เท่านั้น — เครื่องอื่นใช้โควต้าเดียวกันแต่ไม่ถูกนับที่นี่');
   _hddPaint(L);
