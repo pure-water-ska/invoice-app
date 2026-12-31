@@ -247,6 +247,7 @@
         }
 
         cfg.lastSyncAt = new Date().toISOString();
+        cfg.lastError = '';
         _saveCfg(cfg);
         return {
           ok: true,
@@ -256,6 +257,17 @@
           mirroredCount: cfg.mirroredCount,
           lastSyncAt: cfg.lastSyncAt,
         };
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : String(err || 'unknown error');
+        cfg.lastError = msg.slice(0, 240);
+        cfg.lastErrorAt = new Date().toISOString();
+        _saveCfg(cfg);
+        try {
+          if (typeof DB !== 'undefined' && DB.logError) {
+            DB.logError('PC-MIRROR-FAIL', msg.slice(0, 240), { folder: cfg.folderPath || '', downloaded });
+          }
+        } catch {}
+        throw err;
       } finally {
         _running = false;
       }

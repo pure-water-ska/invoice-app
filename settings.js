@@ -715,8 +715,12 @@ function buildBackupPayload(opts = {}) {
     d.priceHistory  = DB.getPriceHistory();
   }
   if (includeLogs) {
-    d.activity = DB.getActivity();
-    d.logins   = DB.getLogins();
+    d.activity   = DB.getActivity();
+    d.logins     = DB.getLogins();
+    d.errors     = DB.getErrors ? DB.getErrors() : [];
+    d.writeStats = DB._getObj ? DB._getObj('wt_write_stats', {}) : {};
+    d.readStats  = DB._getObj ? DB._getObj('wt_read_stats', {}) : {};
+    d.appVersion = (typeof APP_VERSION !== 'undefined' && APP_VERSION && APP_VERSION.version) ? APP_VERSION.version : '';
   }
   return d;
 }
@@ -2395,8 +2399,8 @@ function _hddPaint(lines) {
 // self-defeating), and the counter key is local-only and in Sync.NO_SYNC.
 function runWriteStatsCheck() {
   const ver = (typeof APP_VERSION !== 'undefined' && APP_VERSION.version) ? APP_VERSION.version : '?';
-  const L = ['=== ตรวจการเขียน Firestore · v' + ver + ' ==='];
-  L.push('โควต้าฟรี (Spark): เขียนได้ 20,000 ครั้ง/วัน · รีเซ็ตเที่ยงคืนเวลาแปซิฟิก');
+  const L = ['=== ตรวจโควต้า Firestore (Writes & Reads) · v' + ver + ' ==='];
+  L.push('โควต้าฟรี (Spark): เขียนได้ 20,000 ครั้ง/วัน · อ่านได้ 50,000 ครั้ง/วัน · รีเซ็ตเที่ยงคืนเวลาแปซิฟิก');
   try {
     if (window.Sync && typeof Sync._quotaResetAt === 'function') {
       const at = Sync._quotaResetAt(Date.now());
@@ -2405,29 +2409,43 @@ function runWriteStatsCheck() {
   } catch (e) {}
   L.push('');
 
-  // Flush any buffered write counts on this page before reading wt_write_stats.
+  // Flush any buffered write & read counts on this page before reading.
   try { if (window.Sync && typeof Sync._flushWstatsNow === 'function') Sync._flushWstatsNow(); } catch (e) {}
+  try { if (window.Sync && typeof Sync._flushRstatsNow === 'function') Sync._flushRstatsNow(); } catch (e) {}
 
   let all = null;
+  let allReads = null;
   // See Sync._loadWstats: DB._getArray does not exist, so this always threw into the
   // catch and the report always claimed there was no data.
   try { all = (typeof DB !== 'undefined') ? DB._getObj('wt_write_stats', null) : null; } catch (e) {}
-  if (!all || Array.isArray(all) || !Object.keys(all).length) {
-    L.push('ยังไม่มีข้อมูล — การนับเริ่มที่ v1.0.270');
+  try { allReads = (typeof DB !== 'undefined') ? DB._getObj('wt_read_stats', null) : null; } catch (e) {}
+  const hasW = all && !Array.isArray(all) && Object.keys(all).length > 0;
+  const hasR = allReads && !Array.isArray(allReads) && Object.keys(allReads).length > 0;
+  if (!hasW && !hasR) {
+    L.push('ยังไม่มีข้อมูล — การนับเริ่มที่ v1.0.270 (Reads เริ่มที่ v1.0.288)');
     L.push('ใช้งานตามปกติ 1 วันแล้วกดปุ่มนี้อีกครั้ง จะเห็นว่าโควต้าหมดไปกับอะไร');
     _hddPaint(L); return;
   }
 
-  const days = Object.keys(all).sort().reverse();
+  const wMap = hasW ? all : {};
+  const rMap = hasR ? allReads : {};
+  const days = Array.from(new Set([...Object.keys(wMap), ...Object.keys(rMap)])).sort().reverse();
   for (const day of days) {
-    const d = all[day] || {};
+    const d = wMap[day] || {};
     const total = d._total || 0;
     const pct = Math.round(total / 20000 * 100);
-    L.push(day + ' — รวม ' + total.toLocaleString() + ' ครั้ง (' + pct + '% ของโควต้า)' +
-      (total >= 20000 ? '  ⚠️ เต็มโควต้า' : ''));
+    const rd = rMap[day] || {};
+    const rTotal = rd._total || 0;
+    const rPct = Math.round(rTotal / 50000 * 100);
+    L.push(day + ' — Writes ' + total.toLocaleString() + ' ครั้ง (' + pct + '% ของโควต้า)' +
+      (total >= 20000 ? '  ⚠️ เต็มโควต้า' : '') +
+      ' · Reads ~' + rTotal.toLocaleString() + ' ครั้ง (' + rPct + '%)');
     // Biggest first: the point is to name the one path that dominates.
     Object.keys(d).filter(k => k !== '_total').sort((a, b) => d[b] - d[a]).forEach(k => {
-      L.push('    ' + String(d[k]).padStart(7) + '  ' + k);
+      L.push('    W ' + String(d[k]).padStart(7) + '  ' + k);
+    });
+    Object.keys(rd).filter(k => k !== '_total').sort((a, b) => rd[b] - rd[a]).forEach(k => {
+      L.push('    R ' + String(rd[k]).padStart(7) + '  ' + k);
     });
     L.push('');
   }
@@ -2438,7 +2456,7 @@ function runWriteStatsCheck() {
     ? Sync._wstatsToday()
     : new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const latestDay = days[0];
-  const latest = all[latestDay] || {};
+  const latest = wMap[latestDay] || {};
   const biggest = Object.keys(latest).filter(k => k !== '_total')
     .sort((a, b) => latest[b] - latest[a])[0];
   L.push('สรุป:');
@@ -2456,7 +2474,7 @@ function runWriteStatsCheck() {
   } else {
     L.push('  ตัวที่กินมากสุดวันนี้: "' + biggest + '" (' + latest[biggest].toLocaleString() + ' ครั้ง)');
   }
-  L.push('  หมายเหตุ: นับจากเครื่องนี้เท่านั้น — เครื่องอื่นใช้โควต้าเดียวกันแต่ไม่ถูกนับที่นี่');
+  L.push('  หมายเหตุ: นับจากเครื่องนี้เท่านั้น — เครื่องอื่นใช้โควต้าเดียวกันแต่ไม่ถูกนับที่นี่ (ดูรวมทุกเครื่องได้ที่ ประวัติ → โควต้าทุกเครื่อง)');
   _hddPaint(L);
 }
 

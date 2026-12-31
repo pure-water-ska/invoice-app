@@ -40,7 +40,11 @@ const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MiB safety cap per file
 const ALLOWED_LOG_KINDS = new Set(['activity', 'login', 'error']);
 const MAX_LOG_BATCH = 50;
 const MAX_PRICE_HISTORY_BATCH = 200;
+const MAX_QUOTA_BATCH = 20;
 const LOG_RETENTION_MS = 180 * 86400 * 1000; // 180 days
+const QUOTA_RETENTION_DAYS = 90;
+const ALLOWED_DIAG_STATUS = new Set(['pending', 'completed', 'failed', 'cancelled']);
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const JWKS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 const ORG_RE = /^[a-z0-9-]{1,32}$/;
 const ID_RE  = /^[A-Za-z0-9._-]{1,128}$/;
@@ -55,7 +59,7 @@ function corsHeaders(request) {
   const allowOrigin = ALLOWED_ORIGINS.has(origin) ? origin : 'https://pure-water-ska.github.io';
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, PUT, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-File-Kind, X-Invoice-Number, X-File-Name, If-None-Match',
     'Access-Control-Expose-Headers': 'ETag, Content-Length, Content-Type, X-File-Sha256, X-File-Size, X-File-Kind',
     'Access-Control-Max-Age': '86400',
@@ -711,6 +715,284 @@ async function handleGetPriceHistory(request, env, orgId) {
   }, 200);
 }
 
+// ── Per-PC Firestore Quota Stats (Cloudflare D1) ─────────────────────────────
+
+async function handlePostQuota(request, env, auth, orgId) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse(request, { error: 'Invalid JSON body' }, 400);
+  }
+  const items = Array.isArray(body?.items) ? body.items : (body && body.day ? [body] : []);
+  if (!items.length) {
+    return jsonResponse(request, { ok: true, orgId, accepted: 0 }, 200);
+  }
+  if (items.length > MAX_QUOTA_BATCH) {
+    return jsonResponse(request, { error: `Batch too large (max ${MAX_QUOTA_BATCH})` }, 400);
+  }
+
+  const now = Date.now();
+  const stmtSql =
+    `INSERT INTO quota_stats
+       (org_id, device_id, day, device_name, app_version, writes_total, reads_total, writes_json, reads_json, health_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(org_id, device_id, day) DO UPDATE SET
+       device_name  = excluded.device_name,
+       app_version  = excluded.app_version,
+       writes_total = excluded.writes_total,
+       reads_total  = excluded.reads_total,
+       writes_json  = excluded.writes_json,
+       reads_json   = excluded.reads_json,
+       health_json  = excluded.health_json,
+       updated_at   = excluded.updated_at`;
+
+  const stmts = [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const deviceId = clipStr(raw.deviceId || raw.device_id, 80);
+    const day      = clipStr(raw.day, 10);
+    if (!deviceId || !ID_RE.test(deviceId) || !DAY_RE.test(day)) continue;
+
+    const deviceName  = clipStr(raw.deviceName || raw.device_name, 80);
+    const appVersion  = clipStr(raw.appVersion || raw.app_version, 40);
+    const writesTotal = Math.max(0, Math.round(Number(raw.writesTotal ?? raw.writes_total ?? 0) || 0));
+    const readsTotal  = Math.max(0, Math.round(Number(raw.readsTotal  ?? raw.reads_total  ?? 0) || 0));
+
+    let writesJson = '{}';
+    let readsJson  = '{}';
+    let healthJson = '{}';
+    try {
+      const w = raw.writes ?? raw.writes_json;
+      writesJson = typeof w === 'string' ? w.slice(0, 4000) : JSON.stringify(w || {}).slice(0, 4000);
+    } catch {}
+    try {
+      const r = raw.reads ?? raw.reads_json;
+      readsJson = typeof r === 'string' ? r.slice(0, 4000) : JSON.stringify(r || {}).slice(0, 4000);
+    } catch {}
+    try {
+      const h = raw.health ?? raw.health_json;
+      healthJson = typeof h === 'string' ? h.slice(0, 4000) : JSON.stringify(h || {}).slice(0, 4000);
+    } catch {}
+
+    stmts.push(
+      env.FILES_DB.prepare(stmtSql).bind(
+        orgId, deviceId, day, deviceName, appVersion, writesTotal, readsTotal, writesJson, readsJson, healthJson, now
+      )
+    );
+  }
+
+  if (stmts.length) {
+    if (typeof env.FILES_DB.batch === 'function') {
+      await env.FILES_DB.batch(stmts);
+    } else {
+      for (const s of stmts) await s.run();
+    }
+  }
+
+  // Opportunistic 90-day pruning
+  if (Math.random() < 0.02) {
+    try {
+      const cutoffDay = new Date(now - QUOTA_RETENTION_DAYS * 86400000).toISOString().slice(0, 10);
+      await env.FILES_DB.prepare('DELETE FROM quota_stats WHERE org_id = ? AND day < ?').bind(orgId, cutoffDay).run();
+    } catch {}
+  }
+
+  return jsonResponse(request, { ok: true, orgId, accepted: stmts.length, updatedAt: now, uploadedBy: auth.email }, 200);
+}
+
+async function handleGetQuota(request, env, orgId) {
+  const url = new URL(request.url);
+  const day    = clipStr(url.searchParams.get('day') || '', 10);
+  const device = clipStr(url.searchParams.get('device') || '', 80);
+  const daysN  = Math.min(90, Math.max(1, parseInt(url.searchParams.get('days') || '14', 10) || 14));
+
+  const where = ['org_id = ?'];
+  const params = [orgId];
+  if (day && DAY_RE.test(day)) {
+    where.push('day = ?');
+    params.push(day);
+  } else {
+    const cutoff = new Date(Date.now() - (daysN + 1) * 86400000).toISOString().slice(0, 10);
+    where.push('day >= ?');
+    params.push(cutoff);
+  }
+  if (device) {
+    where.push('device_name = ?');
+    params.push(device);
+  }
+
+  const [rowsRes, daysRes] = await Promise.all([
+    env.FILES_DB.prepare(
+      `SELECT device_id, day, device_name, app_version, writes_total, reads_total, writes_json, reads_json, health_json, updated_at
+       FROM quota_stats
+       WHERE ${where.join(' AND ')}
+       ORDER BY day DESC, writes_total DESC, device_name ASC
+       LIMIT 500`
+    ).bind(...params).all(),
+    env.FILES_DB.prepare(
+      `SELECT DISTINCT day FROM quota_stats WHERE org_id = ? ORDER BY day DESC LIMIT 90`
+    ).bind(orgId).all(),
+  ]);
+
+  const rows = (rowsRes.results || []).map(r => {
+    let writes = {}, reads = {}, health = {};
+    try { writes = JSON.parse(r.writes_json || '{}'); } catch {}
+    try { reads  = JSON.parse(r.reads_json  || '{}'); } catch {}
+    try { health = JSON.parse(r.health_json || '{}'); } catch {}
+    return {
+      deviceId: r.device_id,
+      day: r.day,
+      deviceName: r.device_name || r.device_id,
+      appVersion: r.app_version || '',
+      writesTotal: Number(r.writes_total || 0),
+      readsTotal: Number(r.reads_total || 0),
+      writes,
+      reads,
+      health,
+      updatedAt: Number(r.updated_at || 0),
+    };
+  });
+  const days = (daysRes.results || []).map(d => d.day).filter(Boolean);
+
+  return jsonResponse(request, { ok: true, orgId, count: rows.length, days, rows }, 200);
+}
+
+// ── Remote Diagnostic Request Tickets (Cloudflare D1) ────────────────────────
+
+async function handlePostDiagRequest(request, env, auth, orgId) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse(request, { error: 'Invalid JSON body' }, 400);
+  }
+  const targetDevice = clipStr(body?.targetDevice || body?.target_device, 80);
+  if (!targetDevice) {
+    return jsonResponse(request, { error: 'targetDevice is required' }, 400);
+  }
+  const rawId = clipStr(body?.id, 80);
+  const id = (rawId && ID_RE.test(rawId))
+    ? rawId
+    : ('diag_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8));
+  const fromDate = clipStr(body?.fromDate || body?.from_date, 10);
+  const toDate   = clipStr(body?.toDate   || body?.to_date, 10);
+  if (fromDate && !DAY_RE.test(fromDate)) return jsonResponse(request, { error: 'Invalid fromDate' }, 400);
+  if (toDate && !DAY_RE.test(toDate))     return jsonResponse(request, { error: 'Invalid toDate' }, 400);
+
+  const requestedBy = clipStr(body?.requestedBy || body?.requested_by || auth.email, 80);
+  let optionsJson = '{}';
+  try {
+    const opt = body?.options ?? body?.options_json;
+    optionsJson = typeof opt === 'string' ? opt.slice(0, 2000) : JSON.stringify(opt || {}).slice(0, 2000);
+  } catch {}
+
+  const now = Date.now();
+  await env.FILES_DB.prepare(
+    `INSERT INTO diag_requests
+       (org_id, id, target_device, from_date, to_date, options_json, requested_by, status, r2_file_id, file_size, app_version, error_msg, created_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', '', 0, '', '', ?, NULL)`
+  ).bind(orgId, id, targetDevice, fromDate, toDate, optionsJson, requestedBy, now).run();
+
+  return jsonResponse(request, {
+    ok: true,
+    orgId,
+    request: {
+      id,
+      targetDevice,
+      fromDate,
+      toDate,
+      options: JSON.parse(optionsJson || '{}'),
+      requestedBy,
+      status: 'pending',
+      r2FileId: '',
+      fileSize: 0,
+      appVersion: '',
+      errorMsg: '',
+      createdAt: now,
+      completedAt: null,
+    },
+  }, 201);
+}
+
+async function handleGetDiagRequests(request, env, orgId) {
+  const url = new URL(request.url);
+  const device = clipStr(url.searchParams.get('device') || '', 80);
+  const status = clipStr(url.searchParams.get('status') || '', 20);
+  const limit  = Math.min(100, Math.max(1, parseInt(url.searchParams.get('limit') || '50', 10) || 50));
+
+  const where = ['org_id = ?'];
+  const params = [orgId];
+  if (device) {
+    where.push('target_device = ?');
+    params.push(device);
+  }
+  if (status && ALLOWED_DIAG_STATUS.has(status)) {
+    where.push('status = ?');
+    params.push(status);
+  }
+  params.push(limit);
+
+  const q = await env.FILES_DB.prepare(
+    `SELECT id, target_device, from_date, to_date, options_json, requested_by, status, r2_file_id, file_size, app_version, error_msg, created_at, completed_at
+     FROM diag_requests
+     WHERE ${where.join(' AND ')}
+     ORDER BY created_at DESC
+     LIMIT ?`
+  ).bind(...params).all();
+
+  const requests = (q.results || []).map(r => {
+    let options = {};
+    try { options = JSON.parse(r.options_json || '{}'); } catch {}
+    return {
+      id: r.id,
+      targetDevice: r.target_device,
+      fromDate: r.from_date || '',
+      toDate: r.to_date || '',
+      options,
+      requestedBy: r.requested_by || '',
+      status: r.status || 'pending',
+      r2FileId: r.r2_file_id || '',
+      fileSize: Number(r.file_size || 0),
+      appVersion: r.app_version || '',
+      errorMsg: r.error_msg || '',
+      createdAt: Number(r.created_at || 0),
+      completedAt: r.completed_at != null ? Number(r.completed_at) : null,
+    };
+  });
+
+  return jsonResponse(request, { ok: true, orgId, count: requests.length, requests }, 200);
+}
+
+async function handlePatchDiagRequest(request, env, orgId, id) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse(request, { error: 'Invalid JSON body' }, 400);
+  }
+  const status = clipStr(body?.status, 20);
+  if (!ALLOWED_DIAG_STATUS.has(status)) {
+    return jsonResponse(request, { error: 'Invalid status' }, 400);
+  }
+  const r2FileId   = clipStr(body?.r2FileId || body?.r2_file_id, 120);
+  const fileSize   = Math.max(0, Math.round(Number(body?.fileSize ?? body?.file_size ?? 0) || 0));
+  const appVersion = clipStr(body?.appVersion || body?.app_version, 40);
+  const errorMsg   = clipStr(body?.errorMsg || body?.error_msg, 300);
+  const completedAt = (status === 'completed' || status === 'failed' || status === 'cancelled') ? Date.now() : null;
+
+  await env.FILES_DB.prepare(
+    `UPDATE diag_requests
+     SET status = ?, r2_file_id = COALESCE(NULLIF(?, ''), r2_file_id),
+         file_size = CASE WHEN ? > 0 THEN ? ELSE file_size END,
+         app_version = COALESCE(NULLIF(?, ''), app_version),
+         error_msg = ?, completed_at = ?
+     WHERE org_id = ? AND id = ?`
+  ).bind(status, r2FileId, fileSize, fileSize, appVersion, errorMsg, completedAt, orgId, id).run();
+
+  return jsonResponse(request, { ok: true, orgId, id, status, r2FileId, fileSize, appVersion, completedAt }, 200);
+}
+
 // ── Main Fetch Entrypoint ────────────────────────────────────────────────────
 
 export async function handleRequest(request, env, opts = {}) {
@@ -725,21 +1007,25 @@ export async function handleRequest(request, env, opts = {}) {
     return jsonResponse(request, { ok: true, service: 'wt-invoice-files', version: '1.0.0' });
   }
 
-  // Match /orgs/:orgId/manifest | /orgs/:orgId/stats | /orgs/:orgId/logs | /orgs/:orgId/price-history | /orgs/:orgId/files/:id
-  const orgMatch = /^\/orgs\/([^/]+)\/(manifest|stats|logs|price-history|files\/([^/]+))$/.exec(path);
+  // Match /orgs/:orgId/(manifest|stats|logs|price-history|quota|diag-requests|diag-requests/:id|files/:id)
+  const orgMatch = /^\/orgs\/([^/]+)\/(manifest|stats|logs|price-history|quota|diag-requests(?:\/([^/]+))?|files\/([^/]+))$/.exec(path);
   if (!orgMatch) {
     return jsonResponse(request, { error: 'Not found' }, 404);
   }
 
   const orgId = orgMatch[1];
   const resource = orgMatch[2];
-  const fileId = orgMatch[3] || '';
+  const diagId = orgMatch[3] || '';
+  const fileId = orgMatch[4] || '';
 
   if (!ORG_RE.test(orgId)) {
     return jsonResponse(request, { error: 'Invalid orgId' }, 400);
   }
   if (fileId && !ID_RE.test(fileId)) {
     return jsonResponse(request, { error: 'Invalid file id' }, 400);
+  }
+  if (diagId && !ID_RE.test(diagId)) {
+    return jsonResponse(request, { error: 'Invalid diag request id' }, 400);
   }
 
   // Verify Firebase Auth ID token
@@ -772,6 +1058,17 @@ export async function handleRequest(request, env, opts = {}) {
     if (resource === 'price-history') {
       if (request.method === 'POST') return await handlePostPriceHistory(request, env, auth, orgId);
       if (request.method === 'GET')  return await handleGetPriceHistory(request, env, orgId);
+    }
+    if (resource === 'quota') {
+      if (request.method === 'POST') return await handlePostQuota(request, env, auth, orgId);
+      if (request.method === 'GET')  return await handleGetQuota(request, env, orgId);
+    }
+    if (resource === 'diag-requests') {
+      if (request.method === 'POST') return await handlePostDiagRequest(request, env, auth, orgId);
+      if (request.method === 'GET')  return await handleGetDiagRequests(request, env, orgId);
+    }
+    if (diagId) {
+      if (request.method === 'PATCH') return await handlePatchDiagRequest(request, env, orgId, diagId);
     }
     if (fileId) {
       if (request.method === 'PUT')    return await handlePutFile(request, env, auth, orgId, fileId);

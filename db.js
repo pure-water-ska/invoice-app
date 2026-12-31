@@ -22,6 +22,7 @@ const DB = {
     PRICE_HISTORY:        'wt_price_history',
     ERRORS:               'wt_errors',
     WRITE_STATS:          'wt_write_stats',
+    READ_STATS:           'wt_read_stats',
     RETURNS:              'wt_returns'
   },
 
@@ -1961,7 +1962,7 @@ const DB = {
         'wt_last_user', 'wt_restore_pending', 'wt_sync_pending', 'wt_sync_pending_deletes',
         'wt_sync_tombstones', 'wt_sync_sids', 'wt_device_label', 'wt_sync_delta_ts',
         'wt_pc_mirror_cfg', 'wt_toast_muted', 'wt_dark_mode', 'wt_cloud_log_queue',
-        'wt_ph_d1_pending', 'wt_ph_d1_cursor', 'wt_ph_d1_seeded',
+        'wt_ph_d1_pending', 'wt_ph_d1_cursor', 'wt_ph_d1_seeded', 'wt_quota_sync_sig',
       ]);
       const _allLs = [];
       for (let i = 0; i < localStorage.length; i++) {

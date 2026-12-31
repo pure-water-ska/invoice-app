@@ -171,6 +171,9 @@ const Auth = {
     if (window.CloudLogs && typeof CloudLogs.flush === 'function') {
       flushes.push(Promise.race([CloudLogs.flush().catch(() => {}), new Promise(r => setTimeout(r, 2500))]));
     }
+    if (window.CloudLogs && typeof CloudLogs.syncQuotaStats === 'function') {
+      flushes.push(Promise.race([CloudLogs.syncQuotaStats({ force: true }).catch(() => {}), new Promise(r => setTimeout(r, 2500))]));
+    }
     if (flushes.length) {
       Promise.all(flushes).then(finish, finish);
     } else {

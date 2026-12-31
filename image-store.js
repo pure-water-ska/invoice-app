@@ -332,6 +332,7 @@
           r2Meta = await R2.uploadDataUrl(id, base64, { kind, invoiceNumber, filename });
         } catch (e) {
           console.warn('[Images] R2 upload skipped/failed (will use Firestore fallback):', e.message || e);
+          try { if (typeof DB !== 'undefined' && DB.logError) DB.logError('R2-UPLOAD-FAIL', `Images.store(${kind}): ${e.message || e}`, { id, kind, invoiceNumber, filename }); } catch {}
         }
       }
       if (r2Meta) {
@@ -381,7 +382,10 @@
             kind,
           });
         }
-      } catch (e) { console.warn('[Images] Firestore put failed/timed out (kept R2/local):', e.message); }
+      } catch (e) {
+        console.warn('[Images] Firestore put failed/timed out (kept R2/local):', e.message);
+        try { if (typeof DB !== 'undefined' && DB.logError) DB.logError('IMAGE-FS-TIMEOUT', `images/${id}: ${e.message || e}`, { id, kind, invoiceNumber, r2Ok: !!r2Meta }); } catch {}
+      }
 
       // Remote durability is satisfied if EITHER R2 accepted the full-res file OR Firestore wrote the doc.
       const remoteOK = !!r2Meta || fsOK;
@@ -418,7 +422,10 @@
             invoiceNumber,
             filename: `${safeNum}${revSuffix}_page.jpg`,
           });
-        } catch (e) { console.warn('[Images.storePdf] R2 page upload failed:', e.message || e); }
+        } catch (e) {
+          console.warn('[Images.storePdf] R2 page upload failed:', e.message || e);
+          try { if (typeof DB !== 'undefined' && DB.logError) DB.logError('R2-UPLOAD-FAIL', `storePdf page (${invoiceNumber}): ${e.message || e}`, { r2PageId, invoiceNumber }); } catch {}
+        }
       }
 
       if (pdfBlob) {
@@ -429,7 +436,10 @@
             invoiceNumber,
             filename: filename || `${safeNum}${revSuffix}.pdf`,
           });
-        } catch (e) { console.warn('[Images.storePdf] R2 PDF upload failed:', e.message || e); }
+        } catch (e) {
+          console.warn('[Images.storePdf] R2 PDF upload failed:', e.message || e);
+          try { if (typeof DB !== 'undefined' && DB.logError) DB.logError('R2-UPLOAD-FAIL', `storePdf pdf (${invoiceNumber}): ${e.message || e}`, { r2PdfId, invoiceNumber }); } catch {}
+        }
       }
 
       if (window.Sync && Sync.ready && typeof Sync._orgRef === 'function') {
@@ -454,7 +464,10 @@
         if (Sync.countWrite) Sync.countWrite('pdf_pages', 1);
         try {
           await _withTimeout(Sync._orgRef().collection('pdf_pages').doc(invoiceNumber).set(docData), FIRESTORE_OP_TIMEOUT_MS, 'pdf_pages.set');
-        } catch (e) { console.warn('[Images] Firestore pdf_pages put failed/timed out (kept R2):', e.message); }
+        } catch (e) {
+          console.warn('[Images] Firestore pdf_pages put failed/timed out (kept R2):', e.message);
+          try { if (typeof DB !== 'undefined' && DB.logError) DB.logError('IMAGE-FS-TIMEOUT', `pdf_pages/${invoiceNumber}: ${e.message || e}`, { invoiceNumber, r2PdfOk: !!pdfR2 }); } catch {}
+        }
       }
 
       return { pageR2, pdfR2, r2PageId, r2PdfId };
@@ -469,6 +482,7 @@
         const col = _orgCol();
         if (col) {
           const doc = await _withTimeout(col.doc(id).get(), FIRESTORE_OP_TIMEOUT_MS, 'images.getMeta');
+          if (window.Sync && typeof Sync.countRead === 'function') Sync.countRead('images:meta', 1);
           if (doc.exists && doc.data()) {
             const d = doc.data();
             const meta = {
@@ -508,6 +522,7 @@
         const col = _orgCol();
         if (col) {
           const doc = await _withTimeout(col.doc(id).get(), FIRESTORE_OP_TIMEOUT_MS, 'images.resolveThumb');
+          if (window.Sync && typeof Sync.countRead === 'function') Sync.countRead('images:thumb', 1);
           if (doc.exists && doc.data()) {
             const d = doc.data();
             _metaMem.set(id, {

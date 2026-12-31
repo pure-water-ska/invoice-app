@@ -25,6 +25,8 @@
     <li class="nav-item"><a class="nav-link" href="#" onclick="switchTab('login',this)"><i class="bi bi-box-arrow-in-right me-1"></i>ประวัติการ Login</a></li>
     <li class="nav-item"><a class="nav-link" href="#" onclick="switchTab('notif',this)"><i class="bi bi-bell me-1"></i>แจ้งเตือน</a></li>
     <li class="nav-item d-none" id="tabBtnCloudWrap"><a class="nav-link" href="#" onclick="switchTab('cloud',this)"><i class="bi bi-cloud-check me-1 text-primary"></i>ออนไลน์ทุกเครื่อง</a></li>
+    <li class="nav-item d-none" id="tabBtnQuotaWrap"><a class="nav-link" href="#" onclick="switchTab('quota',this)"><i class="bi bi-speedometer2 me-1 text-success"></i>โควต้าทุกเครื่อง</a></li>
+    <li class="nav-item d-none" id="tabBtnDiagWrap"><a class="nav-link" href="#" onclick="switchTab('diag',this)"><i class="bi bi-pc-display me-1 text-warning"></i>ขอ Log จากเครื่องอื่น</a></li>
   </ul>
 
   <!-- Filters -->
@@ -188,11 +190,130 @@
       </div>
     </div>
   </div>
+
+  <!-- Admin All-Devices Firestore Quota Monitor (Cloudflare D1) -->
+  <div id="tabQuota" style="display:none">
+    <div class="card">
+      <div class="card-header bg-white d-flex justify-content-between align-items-center py-2 flex-wrap gap-2">
+        <span class="fw-semibold"><i class="bi bi-speedometer2 me-1 text-success"></i>โควต้า Firestore รวมทุกเครื่อง (Cloudflare D1 · 0 Firestore Writes)</span>
+        <div class="d-flex flex-wrap align-items-center gap-2">
+          <select id="quotaDaySelect" class="form-select form-select-sm" style="width:auto" onchange="renderQuotaDay()">
+            <option value="">— เลือกวัน —</option>
+          </select>
+          <button type="button" class="btn btn-outline-success btn-sm" id="btnQuotaSyncMine" onclick="syncMyQuotaNow()">
+            <i class="bi bi-cloud-upload me-1"></i>ส่งยอดเครื่องนี้ตอนนี้
+          </button>
+          <button type="button" class="btn btn-outline-primary btn-sm" id="btnQuotaRefresh" onclick="loadQuotaStats()">
+            <i class="bi bi-arrow-clockwise me-1"></i>รีเฟรช
+          </button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div id="quotaStatusAlert" class="alert alert-danger d-none small py-2 mb-3"></div>
+        <div class="row g-3 mb-3">
+          <div class="col-md-6">
+            <div class="border rounded p-3 bg-light">
+              <div class="d-flex justify-content-between align-items-baseline small mb-1">
+                <span class="fw-semibold">Writes รวมทุกเครื่อง</span>
+                <span id="quotaWriteSummary" class="font-monospace fw-semibold">— / 20,000</span>
+              </div>
+              <div class="progress" style="height:8px">
+                <div id="quotaWriteBar" class="progress-bar bg-success" style="width:0%"></div>
+              </div>
+              <div id="quotaWriteNote" class="text-muted mt-1" style="font-size:12px">Spark ฟรี: 20,000 ครั้ง/วัน · รีเซ็ตเที่ยงคืนเวลาแปซิฟิก</div>
+            </div>
+          </div>
+          <div class="col-md-6">
+            <div class="border rounded p-3 bg-light">
+              <div class="d-flex justify-content-between align-items-baseline small mb-1">
+                <span class="fw-semibold">Reads รวมทุกเครื่อง <span class="fw-normal text-muted">(ประมาณ)</span></span>
+                <span id="quotaReadSummary" class="font-monospace fw-semibold">— / 50,000</span>
+              </div>
+              <div class="progress" style="height:8px">
+                <div id="quotaReadBar" class="progress-bar bg-primary" style="width:0%"></div>
+              </div>
+              <div id="quotaReadNote" class="text-muted mt-1" style="font-size:12px">นับจาก .get() + non-cached onSnapshot (เครื่องที่ไม่เปิดทุกวันจะซิงค์ย้อนหลังอัตโนมัติ)</div>
+            </div>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-hover table-sm mb-0">
+            <thead><tr>
+              <th>เครื่อง</th><th>เวอร์ชัน</th><th class="text-end">Writes</th><th class="text-end">Reads (est.)</th><th>ตัวกินมากสุด</th><th>สุขภาพ/แคช</th><th class="text-end">อัปเดตล่าสุด</th>
+            </tr></thead>
+            <tbody id="quotaTable"><tr><td colspan="7" class="text-center text-muted py-4">กดรีเฟรชเพื่อโหลดข้อมูลโควต้าทุกเครื่อง</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin On-Demand Remote Diagnostic Request Tickets (Cloudflare D1 + R2) -->
+  <div id="tabDiag" style="display:none">
+    <div class="card mb-3">
+      <div class="card-header bg-white fw-semibold py-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <span><i class="bi bi-pc-display me-1 text-warning"></i>ส่งคำขอดึง Log / ข้อมูลวินิจฉัยจากเครื่องอื่น</span>
+        <span class="small text-muted fw-normal">เครื่องปลายทางตรวจทุก ~2 นาที และตอนเปิดแอป → อัปโหลดขึ้น R2 อัตโนมัติ</span>
+      </div>
+      <div class="card-body">
+        <div id="diagAlert" class="alert d-none small py-2 mb-2"></div>
+        <div class="row g-2 align-items-end">
+          <div class="col-12 col-md-3">
+            <label class="form-label small fw-semibold mb-1">เครื่องเป้าหมาย</label>
+            <input type="text" id="diagTargetDevice" list="diagDeviceDatalist" class="form-control form-control-sm" placeholder="เลือกหรือพิมพ์ชื่อเครื่อง (เช่น ASUS)">
+            <datalist id="diagDeviceDatalist"></datalist>
+          </div>
+          <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">ตั้งแต่วันที่</label>
+            <input type="date" id="diagFromDate" class="form-control form-control-sm">
+          </div>
+          <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold mb-1">ถึงวันที่</label>
+            <input type="date" id="diagToDate" class="form-control form-control-sm">
+          </div>
+          <div class="col-12 col-md-5 d-flex flex-wrap gap-2 align-items-center">
+            <div class="form-check form-check-inline mb-0 small">
+              <input class="form-check-input" type="checkbox" id="diagOptLogs" checked>
+              <label class="form-check-label" for="diagOptLogs">Activity/Login/Error</label>
+            </div>
+            <div class="form-check form-check-inline mb-0 small">
+              <input class="form-check-input" type="checkbox" id="diagOptQuota" checked>
+              <label class="form-check-label" for="diagOptQuota">Quota</label>
+            </div>
+            <div class="form-check form-check-inline mb-0 small">
+              <input class="form-check-input" type="checkbox" id="diagOptQueues" checked>
+              <label class="form-check-label" for="diagOptQueues">Queue &amp; INV-TRACE</label>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm ms-auto" id="btnDiagSend" onclick="submitDiagRequest()">
+              <i class="bi bi-send me-1"></i>ส่งคำขอ
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header bg-white d-flex justify-content-between align-items-center py-2">
+        <span class="fw-semibold">รายการคำขอข้อมูลวินิจฉัย</span>
+        <button type="button" class="btn btn-outline-primary btn-sm" id="btnDiagRefresh" onclick="loadDiagRequests()">
+          <i class="bi bi-arrow-clockwise me-1"></i>รีเฟรช
+        </button>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-hover table-sm mb-0">
+          <thead><tr>
+            <th>เวลาส่งคำขอ</th><th>เครื่องเป้าหมาย</th><th>ช่วงวันที่</th><th>ผู้ขอ</th><th>สถานะ</th><th class="text-end">จัดการ</th>
+          </tr></thead>
+          <tbody id="diagTable"><tr><td colspan="6" class="text-center text-muted py-4">กำลังโหลดรายการคำขอ...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
-<script src="utils.js?v=1.0.287"></script><script src="db.js?v=1.0.287"></script><script src="auth.js?v=1.0.287"></script><script src="cloud-logs.js?v=1.0.287"></script><script src="nav.js?v=1.0.287"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.287"></script><script src="db.js?v=1.0.287"></script><script src="auth.js?v=1.0.287"></script><script src="image-store.js?v=1.0.287"></script><script src="cloud-logs.js?v=1.0.287"></script><script src="nav.js?v=1.0.287"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.require();
 DB.init();
@@ -245,8 +366,17 @@ window.addEventListener('DOMContentLoaded', () => {
     el.addEventListener('change', renderCurrent);
   });
   if (Auth.isAdmin()) {
-    const wrap = document.getElementById('tabBtnCloudWrap');
-    if (wrap) wrap.classList.remove('d-none');
+    ['tabBtnCloudWrap', 'tabBtnQuotaWrap', 'tabBtnDiagWrap'].forEach(id => {
+      const wrap = document.getElementById(id);
+      if (wrap) wrap.classList.remove('d-none');
+    });
+    // Default remote diagnostic date range to last 7 days
+    const todayIso = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    const weekAgoIso = new Date(Date.now() - new Date().getTimezoneOffset() * 60000 - 7 * 86400000).toISOString().slice(0, 10);
+    const fEl = document.getElementById('diagFromDate');
+    const tEl = document.getElementById('diagToDate');
+    if (fEl && !fEl.value) fEl.value = weekAgoIso;
+    if (tEl && !tEl.value) tEl.value = todayIso;
   }
   BEDate.byId('filterFrom', { onChange: renderCurrent });
   BEDate.byId('filterTo',   { onChange: renderCurrent });
@@ -271,11 +401,20 @@ function switchTab(tab, el) {
   document.getElementById('tabNotif').style.display = tab === 'notif' ? '' : 'none';
   const tc = document.getElementById('tabCloud');
   if (tc) tc.style.display = tab === 'cloud' ? '' : 'none';
+  const tq = document.getElementById('tabQuota');
+  if (tq) tq.style.display = tab === 'quota' ? '' : 'none';
+  const td = document.getElementById('tabDiag');
+  if (td) td.style.display = tab === 'diag' ? '' : 'none';
+  // Hide generic log filter bar on quota/diag tabs
+  const fbar = document.querySelector('.filter-bar');
+  if (fbar) fbar.style.display = (tab === 'quota' || tab === 'diag') ? 'none' : '';
   // Show/hide tab-specific filters
   document.getElementById('activityFilterExt').classList.toggle('d-none', tab !== 'activity');
   document.getElementById('loginFilterExt').classList.toggle('d-none', tab !== 'login');
   const cf = document.getElementById('cloudFilterExt');
   if (cf) cf.classList.toggle('d-none', tab !== 'cloud');
+  if (tab === 'quota') { loadQuotaStats(); return; }
+  if (tab === 'diag')  { loadDiagRequests(); return; }
   renderCurrent();
   return false;
 }
@@ -663,17 +802,287 @@ async function pushLocalLogsToCloud() {
   }
 }
 
-function exportCloudLogs() {
-  if (!_cloudRows.length) { Utils.showAlert('ไม่มีรายการให้ Export', 'warning'); return; }
-  const blob = new Blob([JSON.stringify(_cloudRows, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'cloud_logs_' + new Date().toISOString().slice(0, 10) + '.json';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 3000);
+async function exportCloudLogs() {
+  if (!Auth.isAdmin() || !window.CloudLogs) return;
+  const btn = document.getElementById('btnCloudExport');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลัง Export...'; }
+  try {
+    const f = getFilters();
+    const devSel = document.getElementById('filterCloudDevice');
+    const selectedDev = devSel ? devSel.value : '';
+    const params = {
+      kind: _cloudKind,
+      device: selectedDev,
+      user: f.user,
+      q: f.q,
+      from: f.from ? Date.parse(f.from + 'T00:00:00') : 0,
+      to: f.to ? Date.parse(f.to + 'T23:59:59.999') : 0,
+    };
+    const payload = await CloudLogs.exportAllLogs(params);
+    if (!payload.logs.length && (!payload.quota || !payload.quota.length)) {
+      Utils.showAlert('ไม่พบข้อมูลใน D1 ตามเงื่อนไขที่เลือก', 'warning');
+      return;
+    }
+    const devTag = selectedDev ? '_' + selectedDev.replace(/[^A-Za-z0-9._-]/g, '_') : '_all';
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `d1_logs${devTag}_${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+    Utils.showToast(`<i class="bi bi-download me-1"></i>Export Log จาก D1 สำเร็จ (${payload.logCount} รายการ)`, 'success');
+  } catch (e) {
+    Utils.showAlert('Export ไม่สำเร็จ: ' + ((e && e.message) || e), 'danger');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-download me-1"></i>Export JSON'; }
+  }
+}
+
+// ── Admin All-Devices Quota Monitor (Cloudflare D1) ─────────────────────────
+let _quotaData = { days: [], rows: [] };
+
+function _topMetric(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  const entries = Object.entries(obj).filter(([k, v]) => k !== '_total' && Number(v) > 0);
+  if (!entries.length) return '';
+  entries.sort((a, b) => Number(b[1]) - Number(a[1]));
+  return `${entries[0][0]} (${Number(entries[0][1]).toLocaleString()})`;
+}
+
+function renderQuotaDay() {
+  const sel = document.getElementById('quotaDaySelect');
+  const day = sel ? sel.value : '';
+  const rows = (_quotaData.rows || []).filter(r => !day || r.day === day);
+  const tbody = document.getElementById('quotaTable');
+  const sumW = rows.reduce((s, r) => s + (r.writesTotal || 0), 0);
+  const sumR = rows.reduce((s, r) => s + (r.readsTotal  || 0), 0);
+  const pctW = Math.min(100, Math.round((sumW / 20000) * 100));
+  const pctR = Math.min(100, Math.round((sumR / 50000) * 100));
+
+  const wSumEl = document.getElementById('quotaWriteSummary');
+  const rSumEl = document.getElementById('quotaReadSummary');
+  const wBarEl = document.getElementById('quotaWriteBar');
+  const rBarEl = document.getElementById('quotaReadBar');
+  if (wSumEl) wSumEl.textContent = `${sumW.toLocaleString()} / 20,000 (${pctW}%)`;
+  if (rSumEl) rSumEl.textContent = `${sumR.toLocaleString()} / 50,000 (${pctR}%)`;
+  if (wBarEl) {
+    wBarEl.style.width = (sumW > 0 ? Math.max(2, pctW) : 0) + '%';
+    wBarEl.className = 'progress-bar ' + (pctW >= 80 ? 'bg-danger' : pctW >= 50 ? 'bg-warning' : 'bg-success');
+  }
+  if (rBarEl) {
+    rBarEl.style.width = (sumR > 0 ? Math.max(2, pctR) : 0) + '%';
+    rBarEl.className = 'progress-bar ' + (pctR >= 80 ? 'bg-danger' : pctR >= 50 ? 'bg-warning' : 'bg-primary');
+  }
+
+  if (!tbody) return;
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">ยังไม่มีข้อมูลโควต้าในวันที่เลือก</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map(r => {
+    const topW = _topMetric(r.writes);
+    const topR = _topMetric(r.reads);
+    const topStr = [topW ? 'W: ' + topW : '', topR ? 'R: ' + topR : ''].filter(Boolean).join(' · ') || '—';
+    const h = r.health || {};
+    const pers = h.persistence && h.persistence !== 'unknown' ? h.persistence : '';
+    const persBadge = pers === 'failed-precondition'
+      ? '<span class="badge bg-warning text-dark">IDB Lock</span>'
+      : (pers === 'ok' || pers === 'sdk-managed' ? '<span class="badge bg-success-subtle text-success-emphasis">Cache OK</span>' : '');
+    const qCnt = (h.queues && Array.isArray(h.queues.syncPending)) ? h.queues.syncPending.length : 0;
+    const qBadge = qCnt > 0 ? ` <span class="badge bg-danger">ค้าง ${qCnt}</span>` : '';
+    const upd = r.updatedAt ? Utils.formatDateTimeTH(new Date(r.updatedAt).toISOString()) : '—';
+    return `<tr>
+      <td class="fw-semibold">${_escCloud(r.deviceName)}</td>
+      <td><span class="badge bg-light text-dark border">${_escCloud(r.appVersion ? 'v' + r.appVersion : '—')}</span></td>
+      <td class="text-end font-monospace ${r.writesTotal >= 5000 ? 'text-danger fw-bold' : ''}">${Number(r.writesTotal || 0).toLocaleString()}</td>
+      <td class="text-end font-monospace">${Number(r.readsTotal || 0).toLocaleString()}</td>
+      <td class="small text-muted">${_escCloud(topStr)}</td>
+      <td class="small">${persBadge}${qBadge || (!persBadge ? '—' : '')}</td>
+      <td class="text-end small text-muted" style="white-space:nowrap">${upd}</td>
+    </tr>`;
+  }).join('');
+}
+
+async function loadQuotaStats() {
+  if (!Auth.isAdmin() || !window.CloudLogs) return;
+  const errEl = document.getElementById('quotaStatusAlert');
+  const btn = document.getElementById('btnQuotaRefresh');
+  if (errEl) errEl.classList.add('d-none');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังโหลด...'; }
+  try {
+    const res = await CloudLogs.queryQuota({ days: 30 });
+    _quotaData = { days: res.days || [], rows: res.rows || [] };
+    const sel = document.getElementById('quotaDaySelect');
+    if (sel) {
+      const prev = sel.value;
+      const days = _quotaData.days.length ? _quotaData.days : [...new Set(_quotaData.rows.map(r => r.day))].sort().reverse();
+      sel.innerHTML = days.length
+        ? days.map(d => {
+            const cnt = _quotaData.rows.filter(r => r.day === d).length;
+            return `<option value="${_escCloud(d)}">${_escCloud(d)} (${cnt} เครื่อง)</option>`;
+          }).join('')
+        : '<option value="">— ยังไม่มีข้อมูล —</option>';
+      if (prev && days.includes(prev)) sel.value = prev;
+    }
+    // Also populate device datalist for remote diag requests
+    _populateDiagDevices([...new Set(_quotaData.rows.map(r => r.deviceName).filter(Boolean))]);
+    renderQuotaDay();
+  } catch (e) {
+    if (errEl) {
+      errEl.innerHTML = '<i class="bi bi-exclamation-triangle me-1"></i>โหลดข้อมูลโควต้าไม่สำเร็จ: ' + _escCloud((e && e.message) || e);
+      errEl.classList.remove('d-none');
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-arrow-clockwise me-1"></i>รีเฟรช'; }
+  }
+}
+
+async function syncMyQuotaNow() {
+  if (!window.CloudLogs) return;
+  const btn = document.getElementById('btnQuotaSyncMine');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await CloudLogs.syncQuotaStats({ force: true });
+    if (res.ok) {
+      Utils.showToast(`<i class="bi bi-cloud-check me-1"></i>ส่งยอดโควต้าเครื่องนี้แล้ว (${res.synced} วัน)`, 'success');
+      loadQuotaStats();
+    } else {
+      Utils.showAlert('ส่งยอดโควต้าไม่สำเร็จ: ' + (res.error || 'ยังไม่พร้อม'), 'warning');
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ── Admin Remote Diagnostic Requests (Cloudflare D1 + R2) ───────────────────
+function _populateDiagDevices(extra = []) {
+  const dl = document.getElementById('diagDeviceDatalist');
+  if (!dl) return;
+  const existing = Array.from(dl.querySelectorAll('option')).map(o => o.value);
+  const devSel = document.getElementById('filterCloudDevice');
+  const fromCloud = devSel ? Array.from(devSel.options).map(o => o.value).filter(Boolean) : [];
+  const all = [...new Set([...existing, ...fromCloud, ...extra])].sort();
+  dl.innerHTML = all.map(d => `<option value="${_escCloud(d)}"></option>`).join('');
+}
+
+function _diagMsg(text, cls = 'alert-info') {
+  const el = document.getElementById('diagAlert');
+  if (!el) return;
+  el.className = 'alert small py-2 mb-2 ' + cls;
+  el.textContent = text;
+  el.classList.remove('d-none');
+}
+
+async function loadDiagRequests() {
+  if (!Auth.isAdmin() || !window.CloudLogs) return;
+  const tbody = document.getElementById('diagTable');
+  const btn = document.getElementById('btnDiagRefresh');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังโหลด...'; }
+  try {
+    const [reqs, qRes] = await Promise.all([
+      CloudLogs.listDiagRequests({ limit: 50 }),
+      CloudLogs.queryQuota({ days: 30 }).catch(() => ({ rows: [] })),
+    ]);
+    _populateDiagDevices([
+      ...(qRes.rows || []).map(r => r.deviceName).filter(Boolean),
+      ...reqs.map(r => r.targetDevice).filter(Boolean),
+    ]);
+    if (!tbody) return;
+    if (!reqs.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">ยังไม่มีคำขอดึง Log จากเครื่องอื่น</td></tr>';
+      return;
+    }
+    tbody.innerHTML = reqs.map(r => {
+      const createdStr = r.createdAt ? Utils.formatDateTimeTH(new Date(r.createdAt).toISOString()) : '—';
+      const period = (r.fromDate || r.toDate) ? `${r.fromDate || '…'} → ${r.toDate || '…'}` : 'ทั้งหมด';
+      const kb = r.fileSize ? (r.fileSize >= 1048576 ? (r.fileSize / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(r.fileSize / 1024)) + ' KB') : '';
+      let badge = '<span class="badge bg-warning text-dark">รอเครื่องตอบรับ</span>';
+      let act = `<button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" onclick="cancelDiagRequest('${_escCloud(r.id)}')">ยกเลิก</button>`;
+      if (r.status === 'completed') {
+        badge = `<span class="badge bg-success">พร้อมดาวน์โหลด${kb ? ' · ' + kb : ''}</span>`;
+        const fn = `diag_${String(r.targetDevice || 'pc').replace(/[^A-Za-z0-9._-]/g, '_')}_${r.fromDate || 'all'}_${r.toDate || 'now'}.json`;
+        act = `<button type="button" class="btn btn-primary btn-sm py-0 px-2" onclick="downloadDiagBundle('${_escCloud(r.r2FileId)}','${_escCloud(fn)}',this)"><i class="bi bi-download me-1"></i>ดาวน์โหลด JSON</button>`;
+      } else if (r.status === 'failed') {
+        badge = `<span class="badge bg-danger" title="${_escCloud(r.errorMsg)}">ล้มเหลว</span>`;
+        act = `<span class="small text-danger">${_escCloud(r.errorMsg || '—')}</span>`;
+      } else if (r.status === 'cancelled') {
+        badge = '<span class="badge bg-secondary">ยกเลิกแล้ว</span>';
+        act = '—';
+      }
+      const verTag = r.appVersion ? ` <span class="badge bg-light text-dark border">v${_escCloud(r.appVersion)}</span>` : '';
+      return `<tr>
+        <td class="small text-muted" style="white-space:nowrap">${createdStr}</td>
+        <td class="fw-semibold">${_escCloud(r.targetDevice)}${verTag}</td>
+        <td class="small font-monospace">${_escCloud(period)}</td>
+        <td class="small">${_escCloud(r.requestedBy || '—')}</td>
+        <td>${badge}</td>
+        <td class="text-end">${act}</td>
+      </tr>`;
+    }).join('');
+  } catch (e) {
+    _diagMsg('โหลดรายการคำขอไม่สำเร็จ: ' + ((e && e.message) || e), 'alert-danger');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-arrow-clockwise me-1"></i>รีเฟรช'; }
+  }
+}
+
+async function submitDiagRequest() {
+  if (!Auth.isAdmin() || !window.CloudLogs) return;
+  const targetDevice = (document.getElementById('diagTargetDevice')?.value || '').trim();
+  if (!targetDevice) { _diagMsg('กรุณาเลือกหรือพิมพ์ชื่อเครื่องเป้าหมาย', 'alert-warning'); return; }
+  const fromDate = document.getElementById('diagFromDate')?.value || '';
+  const toDate   = document.getElementById('diagToDate')?.value || '';
+  const options  = {
+    logs:   !!document.getElementById('diagOptLogs')?.checked,
+    quota:  !!document.getElementById('diagOptQuota')?.checked,
+    queues: !!document.getElementById('diagOptQueues')?.checked,
+  };
+  const btn = document.getElementById('btnDiagSend');
+  if (btn) btn.disabled = true;
+  try {
+    await CloudLogs.createDiagRequest({
+      targetDevice,
+      fromDate,
+      toDate,
+      options,
+      requestedBy: session.username || session.name || 'admin',
+    });
+    _diagMsg(`✓ ส่งคำขอถึง ${targetDevice} (${fromDate || 'ทั้งหมด'} → ${toDate || 'ปัจจุบัน'}) แล้ว — ทันทีที่เครื่องนั้นเปิดแอปจะอัปโหลดขึ้น R2 อัตโนมัติ`, 'alert-success');
+    loadDiagRequests();
+  } catch (e) {
+    _diagMsg('ส่งคำขอไม่สำเร็จ: ' + ((e && e.message) || e), 'alert-danger');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function cancelDiagRequest(id) {
+  if (!Auth.isAdmin() || !window.CloudLogs) return;
+  try {
+    await CloudLogs.updateDiagRequest(id, { status: 'cancelled' });
+    loadDiagRequests();
+  } catch (e) {
+    _diagMsg('ยกเลิกคำขอไม่สำเร็จ: ' + ((e && e.message) || e), 'alert-danger');
+  }
+}
+
+async function downloadDiagBundle(r2FileId, filename, btn) {
+  if (!r2FileId || !window.R2 || typeof R2.downloadFile !== 'function') {
+    _diagMsg('R2 ยังไม่พร้อมดาวน์โหลด', 'alert-warning');
+    return;
+  }
+  const orig = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>กำลังโหลด...'; }
+  try {
+    await R2.downloadFile(r2FileId, filename);
+  } catch (e) {
+    _diagMsg('ดาวน์โหลดไฟล์วินิจฉัยไม่สำเร็จ: ' + ((e && e.message) || e), 'alert-danger');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+  }
 }
 </script>
 </body>

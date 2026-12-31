@@ -98,6 +98,7 @@ var Sync = {
     // syncing it would make every measurement cause another write — circular, and
     // capable of burning a daily quota by itself.
     'wt_write_stats',
+    'wt_read_stats',
     // The notification log records what arrived on THIS device. Syncing it would both
     // defeat its purpose and write once per change per device, on an account where
     // Firestore writes are already the resource running out.
@@ -176,6 +177,54 @@ var Sync = {
       // setLocalOnly: cache + HDD/localStorage, never a push. NO_SYNC covers the key
       // as well, so this is belt and braces on purpose.
       if (typeof DB !== 'undefined') DB.setLocalOnly('wt_write_stats', this._wstats);
+    } catch (e) {}
+  },
+
+  // ── Firestore read counter (local-only, mirrors wt_write_stats) ────────────
+  // Exact for .get() queries (snap.size) and close estimate for non-cached
+  // onSnapshot() deliveries (!snap.metadata.fromCache). Synced to Cloudflare D1
+  // quota_stats with 0 Firestore writes.
+  _rstats: null,
+  _rstatsDirty: false,
+  _persistenceState: 'unknown',
+
+  _loadRstats() {
+    if (this._rstats) return this._rstats;
+    let v = null;
+    try { v = (typeof DB !== 'undefined') ? DB._getObj('wt_read_stats', null) : null; } catch (e) {}
+    this._rstats = (v && !Array.isArray(v)) ? v : {};
+    return this._rstats;
+  },
+
+  countRead(label, n) {
+    try {
+      if (!n || n < 0) return;
+      const all = this._loadRstats();
+      const day = this._wstatsToday();
+      const d = all[day] || (all[day] = {});
+      d[label] = (d[label] || 0) + n;
+      d._total = (d._total || 0) + n;
+      const days = Object.keys(all).sort();
+      while (days.length > 14) delete all[days.shift()];
+      this._rstatsDirty = true;
+      if (!this._rstatsTimer) {
+        this._rstatsTimer = setTimeout(() => {
+          if (typeof this._flushRstatsNow === 'function') { this._flushRstatsNow(); return; }
+          this._rstatsTimer = null;
+          if (!this._rstatsDirty) return;
+          this._rstatsDirty = false;
+          try { if (typeof DB !== 'undefined') DB.setLocalOnly('wt_read_stats', this._rstats); } catch (e) {}
+        }, 4000);
+      }
+    } catch (e) {}
+  },
+
+  _flushRstatsNow() {
+    try {
+      if (this._rstatsTimer) { clearTimeout(this._rstatsTimer); this._rstatsTimer = null; }
+      if (!this._rstatsDirty || !this._rstats) return;
+      this._rstatsDirty = false;
+      if (typeof DB !== 'undefined') DB.setLocalOnly('wt_read_stats', this._rstats);
     } catch (e) {}
   },
 
@@ -822,11 +871,13 @@ var Sync = {
       if (typeof this._db.enableIndexedDbPersistence === 'function') {
         try {
           await this._db.enableIndexedDbPersistence({ synchronizeTabs: false });
+          this._persistenceState = 'ok';
           console.log('[Sync] IndexedDB persistence enabled');
         } catch (e) {
           // failed-precondition = another tab owns the lock (harmless with synchronizeTabs:false)
           // unimplemented       = browser doesn't support IndexedDB (Safari private mode, etc.)
           const known = ['failed-precondition', 'unimplemented'];
+          this._persistenceState = e.code || 'error';
           if (known.includes(e.code)) {
             console.log('[Sync] Persistence:', e.code === 'unimplemented'
               ? 'not supported by this browser — running without cache'
@@ -837,6 +888,7 @@ var Sync = {
         }
       } else {
         // Firebase v10+: IndexedDB persistence is built-in, no explicit call needed.
+        this._persistenceState = 'sdk-managed';
         console.log('[Sync] IndexedDB persistence: SDK manages cache automatically');
       }
 
@@ -1042,9 +1094,11 @@ var Sync = {
         }
       }
       if (typeof this._flushWstatsNow === 'function') this._flushWstatsNow();
+      if (typeof this._flushRstatsNow === 'function') this._flushRstatsNow();
     });
     window.addEventListener('pagehide', () => {
       if (typeof this._flushWstatsNow === 'function') this._flushWstatsNow();
+      if (typeof this._flushRstatsNow === 'function') this._flushRstatsNow();
     });
 
     // Warn before refresh/close while an upload is still in flight — the
@@ -1856,6 +1910,7 @@ var Sync = {
           return;   // 0 Firestore reads for this doc
         }
         const doc = await base.collection('data').doc(docName).get();
+        this.countRead('doc:' + docName, 1);
         if (doc.exists && doc.data().d !== undefined) {
           // Save server ts so we can skip this doc on the next page load
           const docTs = doc.data().ts?.toDate?.()?.getTime?.() ?? 0;
@@ -1957,6 +2012,7 @@ var Sync = {
         try {
           const _pullStart = Date.now();
           const dsnap = await base.collection(colName).where('_ts', '>', _dCursor - _SKEW).get();
+          this.countRead(colName + ':delta', Math.max(1, dsnap.size));
           const stones = this._getTombstones(colName);
           const nowMs  = Date.now();
           const changed = dsnap.docs
@@ -2000,6 +2056,7 @@ var Sync = {
         : base.collection(colName);
       try {
         const snap = await colQuery.get();
+        this.countRead(colName + ':pull', Math.max(1, snap.size));
         // Record the delta cursor now that the full read succeeded — subsequent
         // logins fetch only what changed after this point.
         this._saveDeltaState(colName, { full: _fullStart, cursor: _fullStart });
@@ -2543,6 +2600,9 @@ var Sync = {
           // queues a snapshot before our write but delivers it after the window
           // expires — this would restore a just-cancelled/deleted record.
           const docChanges = snap.docChanges();
+          if (!snap.metadata.fromCache && docChanges.length > 0) {
+            this.countRead(colName + ':snapshot', docChanges.length);
+          }
           if (docChanges.length > 0 && docChanges.every(c => c.doc.data()?._by === this._deviceId)) return;
           // EXPLICIT removals: ids Firestore reports as type:"removed" were deleted
           // on the server. Remove them locally unconditionally — this is a reliable
@@ -3280,6 +3340,7 @@ var Sync = {
     // price history syncs to Cloudflare D1 (price-history-sync.js)
     try { if (window.PriceHistorySync && PriceHistorySync.flushPending) await Promise.race([PriceHistorySync.flushPending(), timeout(5000)]); } catch {}
     if (typeof this._flushWstatsNow === 'function') this._flushWstatsNow();
+    if (typeof this._flushRstatsNow === 'function') this._flushRstatsNow();
     this._emitUploadState();
   },
 
