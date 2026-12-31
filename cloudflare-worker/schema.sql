@@ -105,3 +105,17 @@ CREATE TABLE IF NOT EXISTS diag_requests (
 CREATE INDEX IF NOT EXISTS idx_diag_org_status ON diag_requests (org_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_diag_org_target ON diag_requests (org_id, target_device, status);
 
+
+-- Write-only organization secrets (e.g., optional Gemini API key for Slip OCR).
+-- Never returned by GET; never stored in Firestore or local backups.
+CREATE TABLE IF NOT EXISTS org_secrets (
+  org_id     TEXT    NOT NULL,
+  name       TEXT    NOT NULL,
+  value      TEXT    NOT NULL,
+  tail       TEXT    NOT NULL DEFAULT '',
+  updated_by TEXT    NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (org_id, name)
+);
+
+

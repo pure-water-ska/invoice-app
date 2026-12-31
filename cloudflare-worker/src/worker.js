@@ -993,6 +993,190 @@ async function handlePatchDiagRequest(request, env, orgId, id) {
   return jsonResponse(request, { ok: true, orgId, id, status, r2FileId, fileSize, appVersion, completedAt }, 200);
 }
 
+// ── Optional Gemini Flash Vision Slip OCR & Write-Only Secret Config ─────────
+
+const GEMINI_SECRET_NAME = 'gemini_api_key';
+const GEMINI_MODEL = 'gemini-2.5-flash';
+
+async function resolveGeminiKey(env, orgId) {
+  try {
+    const row = await env.FILES_DB.prepare(
+      'SELECT value, tail, updated_at FROM org_secrets WHERE org_id = ? AND name = ?'
+    ).bind(orgId, GEMINI_SECRET_NAME).first();
+    if (row && row.value) {
+      return { key: String(row.value), tail: String(row.tail || row.value.slice(-4)), source: 'd1', updatedAt: Number(row.updated_at || 0) };
+    }
+  } catch {}
+  if (env && env.GEMINI_API_KEY) {
+    const k = String(env.GEMINI_API_KEY);
+    return { key: k, tail: k.slice(-4), source: 'env', updatedAt: 0 };
+  }
+  return { key: '', tail: '', source: 'none', updatedAt: 0 };
+}
+
+async function handleGetOcrConfig(request, env, orgId) {
+  const info = await resolveGeminiKey(env, orgId);
+  return jsonResponse(request, {
+    ok: true,
+    orgId,
+    configured: !!info.key,
+    tail: info.key ? info.tail : '',
+    source: info.source,
+    model: GEMINI_MODEL,
+    updatedAt: info.updatedAt,
+  }, 200);
+}
+
+async function handlePutOcrConfig(request, env, auth, orgId, opts = {}) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse(request, { error: 'Invalid JSON body' }, 400);
+  }
+  const apiKey = String(body?.apiKey || '').trim();
+  if (!apiKey || apiKey.length < 10 || apiKey.length > 256) {
+    return jsonResponse(request, { error: 'กรุณากรอก Gemini API Key ให้ถูกต้อง' }, 400);
+  }
+
+  let tested = false;
+  if (body?.test !== false) {
+    const fetcher = opts.fetcher || fetch;
+    const testUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}?key=${encodeURIComponent(apiKey)}`;
+    const tr = await fetcher(testUrl, { method: 'GET' });
+    if (!tr.ok) {
+      const errBody = await tr.json().catch(() => ({}));
+      const msg = errBody?.error?.message || `Gemini API HTTP ${tr.status}`;
+      return jsonResponse(request, { error: 'ทดสอบ API Key ไม่ผ่าน: ' + msg }, 400);
+    }
+    tested = true;
+  }
+
+  const tail = apiKey.slice(-4);
+  const now = Date.now();
+  await env.FILES_DB.prepare(
+    `INSERT INTO org_secrets (org_id, name, value, tail, updated_by, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(org_id, name) DO UPDATE SET
+       value      = excluded.value,
+       tail       = excluded.tail,
+       updated_by = excluded.updated_by,
+       updated_at = excluded.updated_at`
+  ).bind(orgId, GEMINI_SECRET_NAME, apiKey, tail, auth.email || '', now).run();
+
+  return jsonResponse(request, { ok: true, orgId, configured: true, tail, tested, source: 'd1', updatedAt: now }, 200);
+}
+
+async function handleDeleteOcrConfig(request, env, orgId) {
+  await env.FILES_DB.prepare(
+    'DELETE FROM org_secrets WHERE org_id = ? AND name = ?'
+  ).bind(orgId, GEMINI_SECRET_NAME).run();
+  const after = await resolveGeminiKey(env, orgId);
+  return jsonResponse(request, {
+    ok: true,
+    orgId,
+    configured: !!after.key,
+    tail: after.tail,
+    source: after.source,
+  }, 200);
+}
+
+async function handlePostOcrSlip(request, env, orgId, opts = {}) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse(request, { error: 'Invalid JSON body' }, 400);
+  }
+  const rawImg = String(body?.imageBase64 || '').trim();
+  if (!rawImg) {
+    return jsonResponse(request, { error: 'Missing imageBase64' }, 400);
+  }
+  if (rawImg.length > 6 * 1024 * 1024) {
+    return jsonResponse(request, { error: 'Image too large for OCR (max 6 MB)' }, 413);
+  }
+
+  const keyInfo = await resolveGeminiKey(env, orgId);
+  if (!keyInfo.key) {
+    return jsonResponse(request, { error: 'ยังไม่ได้ตั้งค่า Gemini API Key — Admin ตั้งค่าได้ที่ ตั้งค่า → คลาวด์' }, 400);
+  }
+
+  const commaIdx = rawImg.indexOf(',');
+  const b64Data = commaIdx >= 0 ? rawImg.slice(commaIdx + 1) : rawImg;
+  const mimeMatch = commaIdx >= 0 ? /:([^;]+);/.exec(rawImg.slice(0, commaIdx)) : null;
+  const mimeType = String(body?.mime || (mimeMatch && mimeMatch[1]) || 'image/jpeg');
+  const acctHints = Array.isArray(body?.accounts)
+    ? body.accounts.slice(0, 20).map(a => `${a.bank || ''} ${a.name || ''} ${a.number || ''}`.trim()).filter(Boolean)
+    : [];
+
+  const prompt = [
+    'Extract transfer slip details from this Thai bank transfer slip image.',
+    'Return ONLY valid JSON with these exact keys (use null if unreadable):',
+    '{"amount": number|null, "dateISO": "YYYY-MM-DD"|null, "timeHHMM": "HH:MM"|null, "sourceBankCode": "KBANK"|"SCB"|"KTB"|"BBL"|"BAY"|"TTB"|"CIMB"|"UOB"|"TISCO"|"KKP"|"LH"|"GHB"|"GSB"|"BAAC"|"TMB"|"ICBC"|"SC"|"OTHER"|null, "destBankCode": string|null, "destAccountName": string|null, "destAccountDigits": string|null, "transRef": string|null}',
+    'Rules:',
+    '- Convert Thai Buddhist year (พ.ศ., e.g. 2569 or 69) to Christian year (ค.ศ., subtract 543, e.g. 2026).',
+    '- amount must be the transferred amount (NOT fee 0.00 and NOT remaining balance).',
+    '- timeHHMM must be 24-hour HH:MM.',
+    acctHints.length ? ('Known receiver accounts: ' + acctHints.join(' ; ')) : '',
+  ].filter(Boolean).join('\n');
+
+  const fetcher = opts.fetcher || fetch;
+  const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(keyInfo.key)}`;
+  const gRes = await fetcher(apiUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{
+        parts: [
+          { text: prompt },
+          { inlineData: { mimeType, data: b64Data } },
+        ],
+      }],
+      generationConfig: {
+        temperature: 0,
+        responseMimeType: 'application/json',
+      },
+    }),
+  });
+
+  if (!gRes.ok) {
+    const errJson = await gRes.json().catch(() => ({}));
+    const msg = errJson?.error?.message || `Gemini HTTP ${gRes.status}`;
+    return jsonResponse(request, { error: 'Gemini OCR ล้มเหลว: ' + msg }, 502);
+  }
+
+  const gData = await gRes.json();
+  const textOut = gData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  let parsed = {};
+  try {
+    const cleaned = String(textOut).replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    parsed = JSON.parse(cleaned || '{}');
+  } catch {
+    return jsonResponse(request, { error: 'ไม่สามารถแปลงผลลัพธ์จาก AI เป็นข้อมูลได้' }, 502);
+  }
+
+  const numAmt = Number(parsed.amount);
+  const amount = (Number.isFinite(numAmt) && numAmt > 0) ? Math.round(numAmt * 100) / 100 : null;
+  const dateISO = (typeof parsed.dateISO === 'string' && DAY_RE.test(parsed.dateISO.trim())) ? parsed.dateISO.trim() : '';
+  const timeHHMM = (typeof parsed.timeHHMM === 'string' && /^\d{2}:\d{2}$/.test(parsed.timeHHMM.trim())) ? parsed.timeHHMM.trim() : '';
+
+  return jsonResponse(request, {
+    ok: true,
+    engine: 'gemini',
+    model: GEMINI_MODEL,
+    data: {
+      amount,
+      dateISO,
+      timeHHMM,
+      sourceBankCode: clipStr(parsed.sourceBankCode, 16).toUpperCase(),
+      destBankCode: clipStr(parsed.destBankCode, 16).toUpperCase(),
+      destAccountName: clipStr(parsed.destAccountName, 120),
+      destAccountDigits: clipStr(parsed.destAccountDigits, 20),
+      transRef: clipStr(parsed.transRef, 80),
+    },
+  }, 200);
+}
+
 // ── Main Fetch Entrypoint ────────────────────────────────────────────────────
 
 export async function handleRequest(request, env, opts = {}) {
@@ -1007,8 +1191,8 @@ export async function handleRequest(request, env, opts = {}) {
     return jsonResponse(request, { ok: true, service: 'wt-invoice-files', version: '1.0.0' });
   }
 
-  // Match /orgs/:orgId/(manifest|stats|logs|price-history|quota|diag-requests|diag-requests/:id|files/:id)
-  const orgMatch = /^\/orgs\/([^/]+)\/(manifest|stats|logs|price-history|quota|diag-requests(?:\/([^/]+))?|files\/([^/]+))$/.exec(path);
+  // Match /orgs/:orgId/(manifest|stats|logs|price-history|quota|ocr-config|ocr-slip|diag-requests|diag-requests/:id|files/:id)
+  const orgMatch = /^\/orgs\/([^/]+)\/(manifest|stats|logs|price-history|quota|ocr-config|ocr-slip|diag-requests(?:\/([^/]+))?|files\/([^/]+))$/.exec(path);
   if (!orgMatch) {
     return jsonResponse(request, { error: 'Not found' }, 404);
   }
@@ -1062,6 +1246,14 @@ export async function handleRequest(request, env, opts = {}) {
     if (resource === 'quota') {
       if (request.method === 'POST') return await handlePostQuota(request, env, auth, orgId);
       if (request.method === 'GET')  return await handleGetQuota(request, env, orgId);
+    }
+    if (resource === 'ocr-config') {
+      if (request.method === 'GET')    return await handleGetOcrConfig(request, env, orgId);
+      if (request.method === 'PUT')    return await handlePutOcrConfig(request, env, auth, orgId, opts);
+      if (request.method === 'DELETE') return await handleDeleteOcrConfig(request, env, orgId);
+    }
+    if (resource === 'ocr-slip' && request.method === 'POST') {
+      return await handlePostOcrSlip(request, env, orgId, opts);
     }
     if (resource === 'diag-requests') {
       if (request.method === 'POST') return await handlePostDiagRequest(request, env, auth, orgId);

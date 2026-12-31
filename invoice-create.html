@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="./vendor/bootstrap.min.css">
 <link rel="stylesheet" href="./vendor/bootstrap-icons.min.css">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.0.287">
+<link rel="stylesheet" href="style.css?v=1.0.288">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.css">
 <style>
 .item-row td { vertical-align: middle; padding: 3px 4px; }
@@ -164,7 +164,7 @@
 <script src="./vendor/html2canvas.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
-<script src="utils.js?v=1.0.287"></script><script src="db.js?v=1.0.287"></script><script src="auth.js?v=1.0.287"></script><script src="nav.js?v=1.0.287"></script><script src="idb.js?v=1.0.287"></script><script src="image-store.js?v=1.0.287"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.288"></script><script src="db.js?v=1.0.288"></script><script src="auth.js?v=1.0.288"></script><script src="nav.js?v=1.0.288"></script><script src="idb.js?v=1.0.288"></script><script src="image-store.js?v=1.0.288"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.require();
 try { DB.init(); } catch(e) {
@@ -185,7 +185,7 @@ const PdfGen = {
     // so we must replicate print-equivalent layout rules here as screen CSS.
     return `<!DOCTYPE html><html lang="th"><head><meta charset="UTF-8">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.0.287">
+<link rel="stylesheet" href="style.css?v=1.0.288">
 <style>
 body{margin:0;padding:0;background:#fff;font-family:'Sarabun','TH Sarabun New',sans-serif}
 .no-print{display:none!important}
@@ -2221,18 +2221,21 @@ async function saveInvoiceEdit(shouldPrint = false) {
   const meta          = currentPages[0] || existingPages[0] || {};
   const prevEditCount = meta.editCount || 0;
   const newEditCount  = prevEditCount + 1;
-  const editReason    = (document.getElementById('invEditReason')?.value || '').trim().slice(0, 200);
+  const editReason    = (typeof document !== 'undefined' ? (document.getElementById('invEditReason')?.value || '') : '').trim().slice(0, 200);
   const _safeEditInv  = String(currentInvNum).replace(/[^A-Za-z0-9._-]/g, '_');
-  const _editCustObj  = DB.getCustomerById(customerId);
-  const _prevCustObj  = DB.getCustomerById(meta.customerId || customerId);
+  const _editCustId   = (typeof customerId !== 'undefined' && customerId) ? customerId : (meta.customerId || '');
+  const _editCustObj  = _editCustId ? DB.getCustomerById(_editCustId) : null;
+  const _prevCustObj  = (meta.customerId || _editCustId) ? DB.getCustomerById(meta.customerId || _editCustId) : null;
+  const _san          = (typeof PdfGen !== 'undefined' && PdfGen && typeof PdfGen.sanitize === 'function')
+    ? PdfGen.sanitize : (s => String(s || 'unknown').replace(/[^A-Za-z0-9\u0E00-\u0E7F._-]/g, '_'));
   const _prevPdfId    = meta.latestPdfId || ('pdf_' + _safeEditInv);
   const _prevPdfFn    = meta.latestPdfFilename || (
-    [PdfGen.sanitize(_prevCustObj ? _prevCustObj.name : 'unknown'), PdfGen.sanitize(currentInvNum), `E${prevEditCount}`].join('_') + '.pdf'
+    [_san(_prevCustObj ? _prevCustObj.name : 'unknown'), _san(currentInvNum), `E${prevEditCount}`].join('_') + '.pdf'
   );
   const _nextPdfId    = 'pdf_' + _safeEditInv + '_E' + newEditCount;
   const _nextPdfFn    = [
-    PdfGen.sanitize(_editCustObj ? _editCustObj.name : 'unknown'),
-    PdfGen.sanitize(currentInvNum),
+    _san(_editCustObj ? _editCustObj.name : 'unknown'),
+    _san(currentInvNum),
     `E${newEditCount}`,
     'P1',
   ].join('_') + '.pdf';

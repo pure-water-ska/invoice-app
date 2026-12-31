@@ -30,8 +30,9 @@ const TABS = ['general', 'backup', 'sync', 'repair', 'check', 'danger'];
 // v1.0.255 added the collided-number scan and v1.0.257 the image-recovery card to
 // ซ่อมข้อมูล: repair 5 -> 7, total 23 -> 25. Phase 1 retired the Google Drive card
 // from ซิงค์ (4 -> 3); Phase 3 added the admin-only Cloudflare R2 card (3 -> 4);
-// Phase 4 added PC Auto-Mirror in สำรอง (7 -> 8) & R2 Migration in ซ่อมข้อมูล (7 -> 8), total 27.
-const EXPECTED = { general: 4, backup: 8, sync: 4, repair: 8, check: 3, danger: 1 };
+// Phase 4 added PC Auto-Mirror in สำรอง (7 -> 8) & R2 Migration in ซ่อมข้อมูล (7 -> 8), total 27;
+// v1.0.288 added admin-only Gemini Slip OCR card in ซิงค์ (4 -> 5), total 29.
+const EXPECTED = { general: 4, backup: 8, sync: 5, repair: 8, check: 3, danger: 1 };
 
 // ── walk the panes with a div-depth counter; a card is a depth-1 pane child ──
 const panes = {};
@@ -64,10 +65,10 @@ section('all six tabs exist, each with the cards it was given');
     total += n;
     t('tab "' + id + '" holds ' + EXPECTED[id] + ' cards', n === EXPECTED[id], n);
   });
-  t('all 28 cards are accounted for, none orphaned', total === 28, total);
+  t('all 29 cards are accounted for, none orphaned', total === 29, total);
   // A card left outside every pane would render above the tabs and be uncounted.
   const allCards = (html.match(/<div [^>]*class="card mb-4/g) || []).length;
-  t('…and settings.html contains no card outside a pane', allCards === 28, allCards);
+  t('…and settings.html contains no card outside a pane', allCards === 29, allCards);
 }
 
 section('exactly one tab opens by default, and it is the first');
@@ -85,8 +86,9 @@ section('every permission gate survived the move');
   // If a gate were lost in the paste, a non-admin would suddenly see an admin tool.
   const adminCards = (html.match(/<div class="card mb-4 admin-only/g) || []).length;
   // v1.0.257 added image-recovery (17 -> 18); Phase 3 added R2 card (18 -> 19);
-  // Phase 4 added PC Auto-Mirror + R2 Migration cards (19 -> 21).
-  t('21 admin-only cards still carry the class', adminCards === 21, adminCards);
+  // Phase 4 added PC Auto-Mirror + R2 Migration cards (19 -> 21);
+  // v1.0.288 added Gemini Slip OCR card (21 -> 22).
+  t('22 admin-only cards still carry the class', adminCards === 22, adminCards);
   ['backupCard', 'custPriceRestoreCard', 'importCard', 'invLookupCard', 'staleBalCard', 'dupNumCard']
     .forEach(id => {
       const line = L.find(l => l.includes('id="' + id + '"') && /class="card/.test(l));

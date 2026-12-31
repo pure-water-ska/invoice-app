@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="./vendor/bootstrap.min.css">
 <link rel="stylesheet" href="./vendor/bootstrap-icons.min.css">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.0.287">
+<link rel="stylesheet" href="style.css?v=1.0.288">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.css">
 <style>
 .img-thumb     { max-height:140px; border-radius:6px; border:1px solid #dee2e6; cursor:pointer; }
@@ -50,6 +50,8 @@
   #payPrintArea { display: block !important; margin: 0; padding: 0; }
   @page { size: A5 portrait; margin: 0; }
 }
+.ocr-filled { border-color: #198754 !important; box-shadow: 0 0 0 0.2rem rgba(25, 135, 84, 0.25) !important; transition: border-color .25s, box-shadow .25s; }
+.slip-ocr-bar { font-size: 12.5px; border-radius: 8px; }
 </style>
 </head>
 <body>
@@ -261,9 +263,16 @@
             <input type="time" id="payTransferTime" class="form-control">
           </div>
           <div class="col-12 pay-transfer" style="display:none">
-            <label class="form-label fw-semibold"><i class="bi bi-image me-1 text-primary"></i>รูปสลิปโอนเงิน</label>
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-1 mb-1">
+              <label class="form-label fw-semibold mb-0"><i class="bi bi-image me-1 text-primary"></i>รูปสลิปโอนเงิน</label>
+              <div class="form-check form-check-inline mb-0 small">
+                <input class="form-check-input" type="checkbox" id="paySlipPreferAi" onchange="onSlipPreferAiToggle(this.checked)">
+                <label class="form-check-label text-muted" for="paySlipPreferAi" title="ค่าเริ่มต้นอ่านออฟไลน์ฟรีบนเครื่อง — ติ๊กเพื่อใช้ AI (Gemini) เป็นหลัก">ใช้ AI (Gemini) เป็นหลัก</label>
+              </div>
+            </div>
             <input type="file" id="payTransferImage" class="form-control" accept="image/*" onchange="loadPayImage(this,'transferImagePreview')">
             <div id="transferImagePreview" class="mt-2 d-flex gap-2 flex-wrap"></div>
+            <div id="paySlipOcrBar" class="mt-2 d-none"></div>
           </div>
 
           <!-- เช็ค -->
@@ -622,9 +631,16 @@
               </div>
             </div>
             <div class="col-12">
-              <label class="form-label fw-semibold"><i class="bi bi-image me-1 text-primary"></i>รูปสลิปโอนเงิน</label>
+              <div class="d-flex justify-content-between align-items-center flex-wrap gap-1 mb-1">
+                <label class="form-label fw-semibold mb-0"><i class="bi bi-image me-1 text-primary"></i>รูปสลิปโอนเงิน</label>
+                <div class="form-check form-check-inline mb-0 small">
+                  <input class="form-check-input" type="checkbox" id="multiSlipPreferAi" onchange="onSlipPreferAiToggle(this.checked)">
+                  <label class="form-check-label text-muted" for="multiSlipPreferAi" title="ค่าเริ่มต้นอ่านออฟไลน์ฟรีบนเครื่อง — ติ๊กเพื่อใช้ AI (Gemini) เป็นหลัก">ใช้ AI (Gemini) เป็นหลัก</label>
+                </div>
+              </div>
               <input type="file" id="multiTransferImg" class="form-control" accept="image/*" onchange="loadMultiPayImage(this,'transfer')">
               <div id="multiTransferImgPreview" class="mt-2 d-flex gap-2 flex-wrap"></div>
+              <div id="multiSlipOcrBar" class="mt-2 d-none"></div>
             </div>
           </div>
         </div>
@@ -742,7 +758,7 @@
 <script src="./vendor/html2canvas.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script src="utils.js?v=1.0.287"></script><script src="db.js?v=1.0.287"></script><script src="auth.js?v=1.0.287"></script><script src="nav.js?v=1.0.287"></script><script src="idb.js?v=1.0.287"></script><script src="image-store.js?v=1.0.287"></script><script src="bedate.js"></script>
+<script src="utils.js?v=1.0.288"></script><script src="db.js?v=1.0.288"></script><script src="auth.js?v=1.0.288"></script><script src="nav.js?v=1.0.288"></script><script src="idb.js?v=1.0.288"></script><script src="image-store.js?v=1.0.288"></script><script src="./vendor/jsQR.js"></script><script src="slip-ocr.js?v=1.0.288"></script><script src="bedate.js"></script>
 <script>
 const session = Auth.require();
 DB.init();
@@ -1537,6 +1553,8 @@ function openPayModal(invNum, custId) {
   document.getElementById('pendingPaymentsList').style.display    = 'none';
   document.getElementById('pendingPaymentsContainer').innerHTML   = '';
   payImages = { transfer: '', cheque: '', signed: '' };
+  _paySlipRef = '';
+  _resetSlipOcrBar('single');
   ['transferImagePreview','chequeImagePreview'].forEach(id => {
     const el = document.getElementById(id); if (el) el.innerHTML = '';
   });
@@ -1823,7 +1841,206 @@ function onMethodChange() {
   }
 }
 
-// ── Image loading ─────────────────────────────────────────────────────────────
+// ── Image loading & Hybrid Slip OCR Autofill ──────────────────────────────────
+let _paySlipRef = '';
+let _multiSlipRef = '';
+let _ocrSeq = 0;
+
+function onSlipPreferAiToggle(checked) {
+  if (window.SlipOCR) window.SlipOCR.setPreferAi(!!checked);
+  ['paySlipPreferAi', 'multiSlipPreferAi'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.checked = !!checked;
+  });
+}
+
+function _syncSlipPreferAiUi() {
+  const pref = window.SlipOCR ? window.SlipOCR.shouldPreferAi() : false;
+  ['paySlipPreferAi', 'multiSlipPreferAi'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.checked = pref;
+  });
+}
+
+function _resetSlipOcrBar(mode) {
+  const bar = document.getElementById(mode === 'multi' ? 'multiSlipOcrBar' : 'paySlipOcrBar');
+  if (bar) { bar.innerHTML = ''; bar.classList.add('d-none'); }
+  _syncSlipPreferAiUi();
+}
+
+function _flashOcrFilled(el) {
+  if (!el) return;
+  el.classList.add('ocr-filled');
+  setTimeout(() => el.classList.remove('ocr-filled'), 3500);
+}
+
+function _applySlipOcrResult(mode, res) {
+  const d = (res && res.data) || {};
+  const filled = [];
+  if (mode === 'single') {
+    _paySlipRef = d.transRef || '';
+    if (d.amount && d.amount > 0) {
+      const amtEl = document.getElementById('payAmount');
+      if (amtEl) { amtEl.value = Number(d.amount).toFixed(2); _flashOcrFilled(amtEl); }
+      filled.push('ยอด ฿' + Utils.formatNumber(d.amount));
+    }
+    if (d.sourceBankCode && window.SlipOCR) {
+      const bankVal = window.SlipOCR.bankCodeToSelectValue(d.sourceBankCode);
+      const bankEl = document.getElementById('paySourceBank');
+      if (bankEl && [...bankEl.options].some(o => o.value === bankVal)) {
+        bankEl.value = bankVal;
+        _flashOcrFilled(bankEl);
+        filled.push('ต้นทาง ' + d.sourceBankCode);
+      }
+    }
+    if (res.matchedAccount && typeof res.matchedAccount.index === 'number') {
+      const acctEl = document.getElementById('payTransferAccountSelect');
+      if (acctEl) {
+        acctEl.value = String(res.matchedAccount.index);
+        onTransferAccountChange();
+        _flashOcrFilled(acctEl);
+        filled.push('บัญชีรับ ' + (res.matchedAccount.account?.name || ''));
+      }
+    }
+    if (d.dateISO) {
+      const parts = d.dateISO.split('-').map(Number);
+      const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+      const dateEl = document.getElementById('payTransferDateBE');
+      if (_fpTransferDate) _fpTransferDate.setDate(dt);
+      else if (dateEl && d.dateBE) dateEl.value = d.dateBE;
+      _flashOcrFilled(dateEl);
+      checkPayDate();
+      filled.push('วันที่ ' + (d.dateBE || d.dateISO));
+    }
+    if (d.timeHHMM) {
+      const tEl = document.getElementById('payTransferTime');
+      if (tEl) { tEl.value = d.timeHHMM; _flashOcrFilled(tEl); }
+      filled.push('เวลา ' + d.timeHHMM);
+    }
+  } else {
+    _multiSlipRef = d.transRef || '';
+    if (d.amount && d.amount > 0) {
+      const amtEl = document.getElementById('multiSlipTransfer');
+      if (amtEl) { amtEl.value = Number(d.amount).toFixed(2); _flashOcrFilled(amtEl); }
+      onMultiSlipChange();
+      filled.push('ยอด ฿' + Utils.formatNumber(d.amount));
+    }
+    if (d.sourceBankCode && window.SlipOCR) {
+      const bankVal = window.SlipOCR.bankCodeToSelectValue(d.sourceBankCode);
+      const bankEl = document.getElementById('multiSourceBank');
+      if (bankEl && [...bankEl.options].some(o => o.value === bankVal)) {
+        bankEl.value = bankVal;
+        _flashOcrFilled(bankEl);
+        filled.push('ต้นทาง ' + d.sourceBankCode);
+      }
+    }
+    if (res.matchedAccount && typeof res.matchedAccount.index === 'number') {
+      const acctEl = document.getElementById('multiTransferAcct');
+      if (acctEl) {
+        acctEl.value = String(res.matchedAccount.index);
+        onMultiTransferAcctChange();
+        _flashOcrFilled(acctEl);
+        filled.push('บัญชีรับ ' + (res.matchedAccount.account?.name || ''));
+      }
+    }
+    if (d.dateISO) {
+      const parts = d.dateISO.split('-').map(Number);
+      const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+      const dateEl = document.getElementById('multiTransferDate');
+      if (_fpMultiTransfer) _fpMultiTransfer.setDate(dt);
+      else if (dateEl && d.dateBE) dateEl.value = d.dateBE;
+      _flashOcrFilled(dateEl);
+      filled.push('วันที่ ' + (d.dateBE || d.dateISO));
+    }
+    if (d.timeHHMM) {
+      const tEl = document.getElementById('multiTransferTime');
+      if (tEl) { tEl.value = d.timeHHMM; _flashOcrFilled(tEl); }
+      filled.push('เวลา ' + d.timeHHMM);
+    }
+  }
+  return filled;
+}
+
+async function runSlipOcr(mode, dataUrl, engineOverride) {
+  if (!window.SlipOCR) return;
+  const imgSrc = dataUrl || (mode === 'multi' ? _multiImages.transfer : payImages.transfer);
+  const bar = document.getElementById(mode === 'multi' ? 'multiSlipOcrBar' : 'paySlipOcrBar');
+  if (!imgSrc || !bar) return;
+
+  const seq = ++_ocrSeq;
+  const useAi = engineOverride === 'ai'
+    ? true
+    : (engineOverride === 'offline' ? false : window.SlipOCR.shouldPreferAi());
+
+  bar.classList.remove('d-none');
+  const setProgress = (txt) => {
+    if (seq !== _ocrSeq) return;
+    bar.innerHTML = `<div class="alert alert-info slip-ocr-bar py-2 px-3 mb-0 d-flex align-items-center gap-2">
+      <span class="spinner-border spinner-border-sm"></span>
+      <span>${esc(txt)}</span>
+    </div>`;
+  };
+  setProgress(useAi ? 'กำลังอ่านสลิปด้วย AI (Gemini)...' : 'กำลังอ่านสลิปอัตโนมัติ (ออฟไลน์)...');
+
+  try {
+    const accounts = DB.getTransferAccounts();
+    const res = useAi
+      ? await window.SlipOCR.scanWithGemini(imgSrc, { accounts, onStatus: setProgress })
+      : await window.SlipOCR.scanOffline(imgSrc, { accounts, onStatus: setProgress });
+    if (seq !== _ocrSeq) return;
+
+    const filled = _applySlipOcrResult(mode, res);
+    const engineBadge = res.engine === 'gemini'
+      ? '<span class="badge bg-dark text-warning"><i class="bi bi-stars me-1"></i>AI Gemini</span>'
+      : `<span class="badge bg-success"><i class="bi bi-cpu me-1"></i>ออฟไลน์${res.qrFound ? ' (QR+OCR)' : ' (OCR)'}</span>`;
+
+    const refHtml = res.data?.transRef
+      ? `<span class="text-muted ms-1">· Ref: <code>${esc(res.data.transRef.slice(-10))}</code></span>`
+      : '';
+
+    let dupHtml = '';
+    if (res.duplicate) {
+      const dp = res.duplicate;
+      dupHtml = `<div class="alert alert-danger py-1 px-2 mt-2 mb-0 small">
+        <i class="bi bi-exclamation-octagon-fill me-1"></i>
+        <strong>เตือนสลิปซ้ำ!</strong> Ref นี้เคยใช้แล้วกับบิล <strong>${esc(dp.invoiceNumber || '-')}</strong>
+        (฿${Utils.formatNumber(dp.amount || 0)}, ${Utils.formatDateTH(dp.payDate || dp.createdAt)}) — โปรดตรวจสอบก่อนบันทึก
+      </div>`;
+    }
+
+    let warnHtml = '';
+    if (res.ocrError && !filled.length) {
+      warnHtml = `<div class="text-warning small mt-1"><i class="bi bi-info-circle me-1"></i>${esc(res.ocrError)}</div>`;
+    }
+
+    const summary = filled.length
+      ? `กรอกอัตโนมัติ: <strong>${esc(filled.join(' · '))}</strong>${refHtml}`
+      : `อ่านข้อมูลจากสลิปได้ไม่ครบ กรุณาตรวจสอบหรือลองอ่านซ้ำด้วย AI${refHtml}`;
+
+    const retryBtn = res.engine === 'gemini'
+      ? `<button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" onclick="runSlipOcr('${mode}', null, 'offline')"><i class="bi bi-arrow-repeat me-1"></i>อ่านออฟไลน์</button>`
+      : `<button type="button" class="btn btn-outline-primary btn-sm py-0 px-2" onclick="runSlipOcr('${mode}', null, 'ai')"><i class="bi bi-stars me-1"></i>อ่านซ้ำด้วย AI (Gemini)</button>`;
+
+    const boxCls = filled.length ? 'alert-success' : 'alert-warning';
+    bar.innerHTML = `<div class="alert ${boxCls} slip-ocr-bar py-2 px-3 mb-0">
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div>${engineBadge} <span class="ms-1">${summary}</span></div>
+        <div>${retryBtn}</div>
+      </div>
+      ${warnHtml}${dupHtml}
+    </div>`;
+  } catch (e) {
+    if (seq !== _ocrSeq) return;
+    const fallbackBtn = useAi
+      ? `<button type="button" class="btn btn-outline-success btn-sm py-0 px-2" onclick="runSlipOcr('${mode}', null, 'offline')"><i class="bi bi-cpu me-1"></i>อ่านแบบออฟไลน์แทน</button>`
+      : `<button type="button" class="btn btn-outline-primary btn-sm py-0 px-2" onclick="runSlipOcr('${mode}', null, 'ai')"><i class="bi bi-stars me-1"></i>ลองอ่านด้วย AI (Gemini)</button>`;
+    bar.innerHTML = `<div class="alert alert-warning slip-ocr-bar py-2 px-3 mb-0 d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <span><i class="bi bi-exclamation-triangle me-1"></i>อ่านสลิปไม่สำเร็จ: ${esc(e.message || String(e))}</span>
+      <div>${fallbackBtn}</div>
+    </div>`;
+  }
+}
+
 async function loadPayImage(input, previewId) {
   const file = input.files[0];
   if (!file) return;
@@ -1835,13 +2052,19 @@ async function loadPayImage(input, previewId) {
     `<img src="${b64}" class="img-thumb" onclick="openLightboxSrc('${previewId}')">
      <button class="btn btn-sm btn-outline-danger align-self-start"
              onclick="clearPayImage('${previewId}','${input.id}')"><i class="bi bi-x-lg"></i></button>`;
+  if (previewId === 'transferImagePreview' && window.SlipOCR) {
+    runSlipOcr('single', b64);
+  }
 }
 
 function clearPayImage(previewId, inputId) {
   document.getElementById(previewId).innerHTML = '';
   document.getElementById(inputId).value = '';
-  if (previewId === 'transferImagePreview') payImages.transfer = '';
-  else if (previewId === 'chequeImagePreview')  payImages.cheque  = '';
+  if (previewId === 'transferImagePreview') {
+    payImages.transfer = '';
+    _paySlipRef = '';
+    _resetSlipOcrBar('single');
+  } else if (previewId === 'chequeImagePreview')  payImages.cheque  = '';
 }
 
 function openLightbox(previewId) {
@@ -2527,6 +2750,7 @@ function collectPaymentData() {
     clearedDate:    '',
     transferImage:  payImages.transfer,
     chequeImage:    payImages.cheque,
+    slipRef:        method === 'โอน' ? (_paySlipRef || '') : '',
     // signedImage intentionally omitted — stored once on the invoice record
     imageHistory,
     notes:          document.getElementById('payNote').value          || '',
@@ -2636,6 +2860,8 @@ function addPaymentEntry() {
   document.getElementById('payChequeBank').value     = '';
   if (_fpCheqDate) _fpCheqDate.clear(); else document.getElementById('payChequeDate').value = '';
   payImages = { transfer: '', cheque: '', signed: '' };
+  _paySlipRef = '';
+  _resetSlipOcrBar('single');
   ['transferImagePreview','chequeImagePreview'].forEach(id => {
     const el = document.getElementById(id); if (el) el.innerHTML = '';
   });
@@ -3219,6 +3445,8 @@ async function copyOutstandingImage() {
 // ── Multi-invoice payment ─────────────────────────────────────────────────────
 function openMultiPayModal() {
   _multiImages  = { transfer: '', cheque: '' };
+  _multiSlipRef = '';
+  _resetSlipOcrBar('multi');
   _multiAllocs  = [];
   _multiCurTab  = 'transfer';
   _multiDestBank = '';
@@ -3401,12 +3629,19 @@ async function loadMultiPayImage(input, type) {
     `<img src="${b64}" class="img-thumb" onclick="openLightboxSrc('${previewId}')">
      <button class="btn btn-sm btn-outline-danger align-self-start"
              onclick="_clearMultiImg('${type}','${input.id}','${previewId}')"><i class="bi bi-x-lg"></i></button>`;
+  if (type === 'transfer' && window.SlipOCR) {
+    runSlipOcr('multi', b64);
+  }
 }
 
 function _clearMultiImg(type, inputId, previewId) {
   _multiImages[type] = '';
   document.getElementById(inputId).value = '';
   document.getElementById(previewId).innerHTML = '';
+  if (type === 'transfer') {
+    _multiSlipRef = '';
+    _resetSlipOcrBar('multi');
+  }
 }
 
 function _getMultiSlipTotal() {
@@ -3561,6 +3796,7 @@ async function saveMultiPay() {
       clearedDate:   '',
       transferImage: sharedTransferImg,
       chequeImage:   sharedChequeImg,
+      slipRef:       _multiCurTab === 'transfer' ? (_multiSlipRef || '') : '',
       imageHistory,
       notes:         '',
       // Cheque: left blank until markChequeCleared() fills it in — see the matching

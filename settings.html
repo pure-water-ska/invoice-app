@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="./vendor/bootstrap.min.css">
 <link rel="stylesheet" href="./vendor/bootstrap-icons.min.css">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.0.287">
+<link rel="stylesheet" href="style.css?v=1.0.288">
 <style>
 .upd-step { font-size: .82rem; padding: 3px 0; display: flex; align-items: center; }
 </style>
@@ -840,6 +840,43 @@
       </div>
     </div>
 
+    <!-- ── AI Slip OCR (Optional Gemini Vision API Key, Admin-Only) ───────── -->
+    <div class="card mb-4 admin-only" id="geminiOcrCard">
+      <div class="card-header bg-dark text-white fw-semibold py-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <span><i class="bi bi-stars me-1 text-warning"></i>AI อ่านสลิปโอนเงิน (Gemini Vision — ทางเลือกเสริม)</span>
+        <span class="badge bg-secondary" id="geminiKeyStatus">⏳ กำลังตรวจสอบ...</span>
+      </div>
+      <div class="card-body">
+        <p class="small text-muted mb-2">
+          ระบบอ่านสลิป<strong>ทำงานแบบออฟไลน์ฟรีเป็นค่าเริ่มต้น</strong> (สแกน Mini-QR + อ่านข้อความบนเครื่อง)
+          หากต้องการเปิดใช้ปุ่ม <strong>"อ่านซ้ำด้วย AI (Gemini)"</strong> สำหรับสลิปที่อ่านยาก สามารถใส่ Gemini API Key ด้านล่างได้
+          <span class="text-success"><i class="bi bi-shield-lock me-1"></i>คีย์จะถูกเก็บแบบ Write-Only บน Cloudflare D1 — ไม่บันทึกลง Firestore, ไม่ติดไปกับไฟล์สำรอง และไม่ส่งกลับมายังเบราว์เซอร์</span>
+        </p>
+        <div id="geminiKeyMsg" class="alert d-none small py-2 mb-2"></div>
+        <div class="row g-2 align-items-end">
+          <div class="col-12 col-md-7">
+            <label class="form-label small fw-semibold mb-1" for="geminiApiKeyInput">Gemini API Key (Google AI Studio)</label>
+            <input type="password" id="geminiApiKeyInput" class="form-control form-control-sm"
+                   placeholder="AIzaSy... (พิมพ์คีย์ใหม่เพื่อตั้งค่าหรือเปลี่ยน)" autocomplete="off">
+          </div>
+          <div class="col-12 col-md-5 d-flex flex-wrap gap-2">
+            <button class="btn btn-primary btn-sm" id="btnGeminiSave" onclick="saveGeminiOcrKey()">
+              <i class="bi bi-check2-circle me-1"></i>บันทึก &amp; ทดสอบ
+            </button>
+            <button class="btn btn-outline-danger btn-sm" id="btnGeminiDelete" onclick="deleteGeminiOcrKey()" disabled>
+              <i class="bi bi-trash me-1"></i>ลบ Key
+            </button>
+            <button class="btn btn-outline-secondary btn-sm" id="btnGeminiRefresh" onclick="refreshGeminiOcrConfig()" title="รีเฟรชสถานะ">
+              <i class="bi bi-arrow-clockwise"></i>
+            </button>
+          </div>
+        </div>
+        <div class="form-text mt-2">
+          รุ่นที่ใช้: <code>gemini-2.5-flash</code> · สมัครฟรีได้ที่ Google AI Studio (aistudio.google.com) — หากไม่ใส่ คีย์ ระบบอ่านสลิปออฟไลน์ยังคงใช้งานได้ตามปกติ
+        </div>
+      </div>
+    </div>
+
     <!-- ── Sync Status (เครื่อง ↔ Server) ──────────────────────────────────── -->
     <div class="card mb-4 admin-only">
       <div class="card-header bg-secondary text-white fw-semibold py-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
@@ -1199,8 +1236,8 @@
 
 <script src="./vendor/bootstrap.bundle.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
-<script src="utils.js?v=1.0.287"></script><script src="db.js?v=1.0.287"></script><script src="auth.js?v=1.0.287"></script><script src="nav.js?v=1.0.287"></script><script src="idb.js?v=1.0.287"></script><script src="image-store.js?v=1.0.287"></script><script src="pc-mirror.js?v=1.0.287"></script>
-<script src="settings.js?v=1.0.287"></script>
+<script src="utils.js?v=1.0.288"></script><script src="db.js?v=1.0.288"></script><script src="auth.js?v=1.0.288"></script><script src="nav.js?v=1.0.288"></script><script src="idb.js?v=1.0.288"></script><script src="image-store.js?v=1.0.288"></script><script src="pc-mirror.js?v=1.0.288"></script><script src="slip-ocr.js?v=1.0.288"></script>
+<script src="settings.js?v=1.0.288"></script>
 <script>Nav.render('settings');</script>
 </body>
 </html>

@@ -22,13 +22,19 @@ window.addEventListener('DOMContentLoaded', () => {
   if (Auth.isAdmin() && window.R2) {
     const ob = document.getElementById('r2OrgBadge');
     if (ob) ob.textContent = 'org: ' + R2.orgId();
-    if (window.Sync && Sync.ready) refreshR2Stats();
+    if (window.Sync && Sync.ready) {
+      refreshR2Stats();
+      if (window.SlipOCR) refreshGeminiOcrConfig();
+    }
   }
   if (Auth.isAdmin() && window.PcMirror) renderPcMirrorCard();
   window.addEventListener('sync:error', renderFsStatus);
   window.addEventListener('sync:ready', () => {
     renderFsStatus();
-    if (Auth.isAdmin() && window.R2) refreshR2Stats();
+    if (Auth.isAdmin() && window.R2) {
+      refreshR2Stats();
+      if (window.SlipOCR) refreshGeminiOcrConfig();
+    }
     if (Auth.isAdmin() && window.PcMirror) refreshPcMirrorPending();
     loadCompanySettings();   // reload form fields after Firestore data arrives
     loadAutoBackup();        // reload auto-backup toggle
@@ -1291,6 +1297,7 @@ async function refreshR2Stats() {
   if (btn) btn.disabled = false;
 }
 
+
 /* ─── PC Auto-Mirror Card (Phase 4) ─────────────────────────────────────── */
 function renderPcMirrorCard() {
   if (!window.PcMirror) return;
@@ -1834,6 +1841,98 @@ async function testR2Connection() {
   } else {
     msgEl.className = 'alert alert-danger small py-2 mb-2';
     msgEl.textContent = `❌ เชื่อมต่อ Worker ไม่สำเร็จ: ${h.error || ('HTTP ' + h.status)}`;
+  }
+  if (btn) btn.disabled = false;
+}
+
+/* ─── Gemini Vision Slip OCR Key Config (Admin-Only, Write-Only in D1) ──── */
+async function refreshGeminiOcrConfig() {
+  const badge = document.getElementById('geminiKeyStatus');
+  const delBtn = document.getElementById('btnGeminiDelete');
+  const msgEl = document.getElementById('geminiKeyMsg');
+  if (!badge || !window.SlipOCR) return;
+  try {
+    const cfg = await window.SlipOCR.getConfig();
+    if (cfg.configured) {
+      const srcTxt = cfg.source === 'env' ? 'Env Secret' : 'D1';
+      badge.className = 'badge bg-success';
+      badge.textContent = `✅ ตั้งค่าแล้ว (•••${cfg.tail || '****'} · ${srcTxt})`;
+      if (delBtn) delBtn.disabled = cfg.source !== 'd1';
+    } else {
+      badge.className = 'badge bg-secondary';
+      badge.textContent = 'ยังไม่ได้ตั้งค่า (ใช้เฉพาะออฟไลน์)';
+      if (delBtn) delBtn.disabled = true;
+    }
+  } catch (e) {
+    badge.className = 'badge bg-warning text-dark';
+    badge.textContent = '⚠ ตรวจสอบไม่สำเร็จ';
+    if (msgEl) {
+      msgEl.className = 'alert alert-warning small py-2 mb-2';
+      msgEl.classList.remove('d-none');
+      msgEl.textContent = 'ไม่สามารถดึงสถานะ Gemini API Key: ' + (e.message || e);
+    }
+  }
+}
+
+async function saveGeminiOcrKey() {
+  if (!Auth.isAdmin() || !window.SlipOCR) return;
+  const inp = document.getElementById('geminiApiKeyInput');
+  const btn = document.getElementById('btnGeminiSave');
+  const msgEl = document.getElementById('geminiKeyMsg');
+  const key = (inp ? inp.value : '').trim();
+  if (!key || key.length < 10) {
+    if (msgEl) {
+      msgEl.className = 'alert alert-warning small py-2 mb-2';
+      msgEl.classList.remove('d-none');
+      msgEl.textContent = 'กรุณากรอก Gemini API Key ให้ครบถ้วน';
+    }
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (msgEl) {
+    msgEl.className = 'alert alert-info small py-2 mb-2';
+    msgEl.classList.remove('d-none');
+    msgEl.textContent = 'กำลังทดสอบและบันทึก Gemini API Key บน Cloudflare D1...';
+  }
+  try {
+    const res = await window.SlipOCR.saveConfig(key, true);
+    if (inp) inp.value = '';
+    if (msgEl) {
+      msgEl.className = 'alert alert-success small py-2 mb-2';
+      msgEl.textContent = `✅ บันทึกและทดสอบผ่านแล้ว (ลงท้าย •••${res.tail || '****'}) — พร้อมใช้งานปุ่ม AI อ่านสลิป`;
+    }
+    DB.logActivity(session.userId, session.username, 'ตั้งค่า Gemini OCR Key', { tail: res.tail || '' });
+    await refreshGeminiOcrConfig();
+  } catch (e) {
+    if (msgEl) {
+      msgEl.className = 'alert alert-danger small py-2 mb-2';
+      msgEl.textContent = '❌ ' + (e.message || e);
+    }
+  }
+  if (btn) btn.disabled = false;
+}
+
+async function deleteGeminiOcrKey() {
+  if (!Auth.isAdmin() || !window.SlipOCR) return;
+  if (!confirm('ยืนยันลบ Gemini API Key ออกจาก Cloudflare D1?\n(ระบบอ่านสลิปออฟไลน์ยังคงใช้งานได้ตามปกติ)')) return;
+  const btn = document.getElementById('btnGeminiDelete');
+  const msgEl = document.getElementById('geminiKeyMsg');
+  if (btn) btn.disabled = true;
+  try {
+    await window.SlipOCR.deleteConfig();
+    if (msgEl) {
+      msgEl.className = 'alert alert-secondary small py-2 mb-2';
+      msgEl.classList.remove('d-none');
+      msgEl.textContent = 'ลบ Gemini API Key เรียบร้อยแล้ว (กลับไปใช้โหมดออฟไลน์อย่างเดียว)';
+    }
+    DB.logActivity(session.userId, session.username, 'ลบ Gemini OCR Key', {});
+    await refreshGeminiOcrConfig();
+  } catch (e) {
+    if (msgEl) {
+      msgEl.className = 'alert alert-danger small py-2 mb-2';
+      msgEl.classList.remove('d-none');
+      msgEl.textContent = '❌ ลบไม่สำเร็จ: ' + (e.message || e);
+    }
   }
   if (btn) btn.disabled = false;
 }

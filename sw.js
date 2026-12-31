@@ -30,6 +30,7 @@ const APP_SHELL = [
   './vendor/fonts/bootstrap-icons.woff2',
   './vendor/fonts/bootstrap-icons.woff',
   './vendor/html2canvas.min.js',
+  './vendor/jsQR.js',
   // flatpickr (B.E. date picker)
   'https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.css',
   'https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js',
@@ -111,6 +112,7 @@ self.addEventListener('fetch', (event) => {
                            url.pathname.endsWith('/pc-mirror.js') ||
                            url.pathname.endsWith('/cloud-logs.js') ||
                            url.pathname.endsWith('/price-history-sync.js') ||
+                           url.pathname.endsWith('/slip-ocr.js') ||
                            url.pathname.endsWith('/idb.js') ||
                            url.pathname.endsWith('/settings.js');
 
