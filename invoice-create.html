@@ -198,6 +198,8 @@ body{margin:0;padding:0;background:#fff;font-family:'Sarabun','TH Sarabun New',s
 .inv-page{height:794px!important;box-sizing:border-box!important}
 /* Increase watermark opacity for PDF rendering (0.07 is too faint for JPEG compression) */
 .inv-wm{opacity:0.18!important}
+/* Top-center hole-puncher alignment tick for A5 PDF (inside existing 6mm top padding — 0mm layout shift) */
+.punch-center-mark{position:absolute!important;top:1.5mm!important;left:50%!important;transform:translateX(-50%)!important;width:0.35mm!important;height:3.5mm!important;background:#000!important;opacity:1!important;pointer-events:none!important;z-index:20!important}
 </style>
 </head><body>${bodyHtml}</body></html>`;
   },
@@ -2693,6 +2695,7 @@ function buildInvoicePage(page, cust, cfg, pageNum, totalPages, copyType = '', r
 
   return `
   <div class="invoice-preview inv-page" style="position:relative;font-family:'Sarabun','TH Sarabun New',sans-serif;padding:10px">
+    <div class="punch-center-mark" aria-hidden="true"></div>
     ${wmHtml}
     <div class="inv-fit" style="display:flex;flex-direction:column;min-height:100%;transform-origin:top left">
     <!-- Header info table -->

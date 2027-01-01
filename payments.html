@@ -3342,7 +3342,8 @@ function printPaymentSummary(invNum) {
                       : '✓ ชำระครบแล้ว';
 
   document.getElementById('payPrintArea').innerHTML = `
-    <div style="font-family:'Sarabun','TH Sarabun New',sans-serif;font-size:9.5pt;color:#111;line-height:1.5;padding:8mm;box-sizing:border-box">
+    <div style="position:relative;font-family:'Sarabun','TH Sarabun New',sans-serif;font-size:9.5pt;color:#111;line-height:1.5;padding:8mm;box-sizing:border-box">
+      <div class="punch-center-mark" aria-hidden="true"></div>
       <div style="text-align:center;margin-bottom:5mm;border-bottom:1.5px solid #333;padding-bottom:3mm">
         <div style="font-size:12pt;font-weight:700">ใบสรุปการชำระเงิน</div>
       </div>
