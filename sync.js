@@ -391,7 +391,7 @@ var Sync = {
     this._fsPushDeletions(colName, ids);
   },
 
-  _clearTombstones(colName, ids) {
+  _clearLocalTombstones(colName, ids) {
     try {
       const all = JSON.parse(localStorage.getItem(this._tombstoneKey) || '{}');
       if (!all[colName]) return;
@@ -400,6 +400,10 @@ var Sync = {
       if (!Object.keys(all).length) localStorage.removeItem(this._tombstoneKey);
       else localStorage.setItem(this._tombstoneKey, JSON.stringify(all));
     } catch {}
+  },
+
+  _clearTombstones(colName, ids) {
+    this._clearLocalTombstones(colName, ids);
     // Propagate the un-delete to other devices
     this._fsClearDeletions(colName, ids);
   },
@@ -449,14 +453,32 @@ var Sync = {
   // tombstone store WITHOUT re-pushing (avoids a loop). Timestamps are refreshed
   // to "now" so a Firestore-sourced deletion never expires via the local TTL
   // while it still exists server-side. Returns the set of affected docNames.
+  _remoteColDeletes: {},
+  _COL_DELETE_TTL: 30 * 24 * 3600 * 1000,   // keep collection deletion signals for 30 days
+
   _mergeDeletionsLocal(dmap) {
     const affected = new Set();
     if (!dmap || typeof dmap !== 'object') return affected;
+    const colNames = new Set(Object.values(this.COLLECTIONS || {}));
+    if (!this._remoteColDeletes) this._remoteColDeletes = {};
     try {
       const all = JSON.parse(localStorage.getItem(this._tombstoneKey) || '{}');
       const now = Date.now();
       for (const [name, ids] of Object.entries(dmap)) {
         if (!ids || typeof ids !== 'object') continue;
+        if (colNames.has(name)) {
+          // Track collection (invoices/payments) deletions separately from the 3-item
+          // DOCUMENT poison cap so a week of normal invoice edits/deletes propagates
+          // cleanly while still guarding against bulk wipes in _applyRemoteColDeletions.
+          const set = new Set();
+          for (const [id, ts] of Object.entries(ids)) {
+            const t = Number(ts) || 0;
+            if (!t || (now - t <= this._COL_DELETE_TTL)) set.add(id);
+          }
+          this._remoteColDeletes[name] = set;
+          if (set.size > 0) affected.add(name);
+          continue;
+        }
         if (!all[name]) all[name] = {};
         for (const id of Object.keys(ids)) {
           all[name][id] = now;           // refresh ts so TTL doesn't expire it
@@ -466,6 +488,41 @@ var Sync = {
       localStorage.setItem(this._tombstoneKey, JSON.stringify(all));
     } catch {}
     return affected;
+  },
+
+  // Apply server-confirmed collection deletions (from data/_deletions) to local
+  // invoices/payments arrays. Guarded against bulk wipes (cap: max(50, 10% of local)).
+  _applyRemoteColDeletions(colName, lsKey, delByName, serverTs) {
+    const delSet = this._remoteColDeletes && this._remoteColDeletes[colName];
+    if (!delSet || delSet.size === 0 || !lsKey) return false;
+    try {
+      const arr = JSON.parse(this._localRead(lsKey) || '[]');
+      if (!Array.isArray(arr) || !arr.length) return false;
+      const removed = arr.filter(r => r && r.id && delSet.has(r.id));
+      if (!removed.length) return false;
+      const maxDrop = Math.max(50, Math.floor(arr.length * 0.1));
+      if (removed.length > maxDrop) {
+        console.warn(`[Sync] Ignoring ${removed.length} remote ${colName} deletions (exceeds guard ${maxDrop})`);
+        return false;
+      }
+      const filtered = arr.filter(r => !(r && r.id && delSet.has(r.id)));
+      if (delByName && this._deletionsSeeded && typeof this._isFreshRemoteChange === 'function' &&
+          this._isFreshRemoteChange(serverTs, this._listenersAttachedAt, 'edit')) {
+        removed.slice(0, 3).forEach(r => this._activityToast({
+          typeKey: colName, action: 'del', name: this._recordName(colName, r), byName: delByName,
+        }));
+      }
+      this._lsWrite(lsKey, filtered);
+      if (typeof DB !== 'undefined') DB.invalidate(lsKey);
+      if (this._lastSyncedRecs && this._lastSyncedRecs[colName]) {
+        removed.forEach(r => this._lastSyncedRecs[colName].delete(r.id));
+      }
+      if (this._serverIds && this._serverIds[colName]) {
+        removed.forEach(r => this._serverIds[colName].delete(r.id));
+        if (typeof this._saveServerIds === 'function') this._saveServerIds(colName);
+      }
+      return true;
+    } catch { return false; }
   },
 
   // Fetch the Firestore deletions doc → merge into local store. Called early in
@@ -1626,9 +1683,13 @@ var Sync = {
         // Extend the ignore window after the commit so the listener skips
         // our own echo (covers both the upserts and the deletes above).
         this._ignoreUntil[key] = Date.now() + this._skipInitialMs;
-        // Tombstones served their purpose — Firestore now reflects the
-        // deletion, so clear them to avoid false-blocking future restores.
-        if (syncDeletedIds.length > 0) this._clearTombstones(colName, syncDeletedIds);
+        // Local tombstones served their purpose — clear local copy only, keeping
+        // data/_deletions intact on Firestore so other devices running delta listeners
+        // (and offline devices logging in later) receive the deletion signal.
+        if (syncDeletedIds.length > 0) {
+          if (typeof this._clearLocalTombstones === 'function') this._clearLocalTombstones(colName, syncDeletedIds);
+          else this._clearTombstones(colName, syncDeletedIds);
+        }
       }
 
       // Update fingerprint map for ALL current records so the NEXT push() can diff correctly.
@@ -1993,8 +2054,8 @@ var Sync = {
       const _delta   = this._loadDeltaState();
       const _dCursor = (_delta[colName] && _delta[colName].cursor) || 0;
       const _dFull   = (_delta[colName] && _delta[colName].full)   || 0;
-      const _FULL_EVERY = 24 * 3600 * 1000;
-      const _SKEW       = 60 * 60 * 1000;   // tolerate up to 1h cross-device clock skew
+      const _FULL_EVERY = 7 * 24 * 3600 * 1000;   // 7-day full-pull safety backstop
+      const _SKEW       = 60 * 60 * 1000;         // tolerate up to 1h cross-device clock skew
       let _needFull   = !_dCursor || (Date.now() - _dFull > _FULL_EVERY);
       // Safety: never run a delta onto an unexpectedly EMPTY local set (e.g. a cold/
       // depleted cache) — a delta would leave local with only the few changed records.
@@ -2011,26 +2072,50 @@ var Sync = {
         this._pullIds[colName]   = this._loadSavedPullIds(colName);
         try {
           const _pullStart = Date.now();
-          const dsnap = await base.collection(colName).where('_ts', '>', _dCursor - _SKEW).get();
+          // _ts is written via FieldValue.serverTimestamp() (Firestore Timestamp type).
+          // Query bound MUST be a Firestore Timestamp / Date — passing a plain Number
+          // never matches Timestamp fields in Firestore's typed range index.
+          const _sinceTs = this._toFsTimestamp(Math.max(0, _dCursor - _SKEW));
+          const dsnap = await base.collection(colName).where('_ts', '>', _sinceTs).get();
           this.countRead(colName + ':delta', Math.max(1, dsnap.size));
           const stones = this._getTombstones(colName);
+          const remoteDel = (this._remoteColDeletes && this._remoteColDeletes[colName]) || new Set();
           const nowMs  = Date.now();
+          let maxDocTs = 0;
           const changed = dsnap.docs
-            .filter(d => !(stones[d.id] && nowMs - stones[d.id] <= this._tombstoneTTL))
+            .filter(d => {
+              const dt = typeof this._toMs === 'function' ? this._toMs(d.data()?._ts) : 0;
+              if (dt > maxDocTs) maxDocTs = dt;
+              if (remoteDel.has(d.id)) return false;
+              return !(stones[d.id] && nowMs - stones[d.id] <= this._tombstoneTTL);
+            })
             .map(d => { const { _by, _ts, ...rec } = d.data(); return rec; });
           let localArr = [];
           try { localArr = JSON.parse(this._localRead(lsKey) || '[]'); } catch {}
           if (!Array.isArray(localArr)) localArr = [];
           const byId = new Map(localArr.filter(r => r && r.id).map(r => [r.id, r]));
-          let added = 0, updated = 0;
+          let added = 0, updated = 0, removed = 0;
           for (const r of changed) { if (!r.id) continue; if (byId.has(r.id)) updated++; else added++; byId.set(r.id, r); }
-          dsnap.docs.forEach(d => { this._serverIds[colName].add(d.id); this._pullIds[colName].add(d.id); });
+          // Apply server-confirmed collection deletions from data/_deletions (with mass-drop guard).
+          if (remoteDel.size > 0) {
+            const toDrop = [...remoteDel].filter(id => byId.has(id));
+            const maxDrop = Math.max(50, Math.floor(byId.size * 0.1));
+            if (toDrop.length > 0 && toDrop.length <= maxDrop) {
+              toDrop.forEach(id => { byId.delete(id); this._serverIds[colName].delete(id); removed++; });
+            }
+          }
+          dsnap.docs.forEach(d => {
+            if (!remoteDel.has(d.id)) {
+              this._serverIds[colName].add(d.id);
+              this._pullIds[colName].add(d.id);
+            }
+          });
           this._saveServerIds(colName); this._savePullIds(colName);
           const merged = [...byId.values()];
           if (!this._lastSyncedRecs[colName]) this._lastSyncedRecs[colName] = new Map();
           for (const r of merged) { if (r.id) { const { _by, _ts, ...rc } = r; this._lastSyncedRecs[colName].set(r.id, JSON.stringify(rc)); } }
-          if (added || updated) { this._lsWrite(lsKey, merged); if ((typeof DB !== 'undefined')) DB.invalidate(lsKey); }
-          this._saveDeltaState(colName, { full: _dFull, cursor: _pullStart });
+          if (added || updated || removed) { this._lsWrite(lsKey, merged); if ((typeof DB !== 'undefined')) DB.invalidate(lsKey); }
+          this._saveDeltaState(colName, { full: _dFull, cursor: Math.max(_pullStart, maxDocTs) });
           try { if (typeof DB !== 'undefined' && DB.logError) DB.logError('SYNC-DELTA', `${colName}: read ${dsnap.size} → +${added} ~${updated} (since ${new Date(_dCursor).toISOString()})`); } catch {}
           return;   // delta done — skip the full pull below
         } catch (e) {
@@ -2123,7 +2208,7 @@ var Sync = {
                   toSync      = localOnly.filter(r => !knownServerIds.has(r.id));
                   toKeepLocal = localOnly.filter(r =>  knownServerIds.has(r.id));
                   for (const rec of toSync) {
-                    try { await base.collection(colName).doc(rec.id).set({ ...rec, _by: this._deviceId, _ts: Date.now() }); this.countWrite(colName + ':pull-repush', 1); this._serverIds[colName].add(rec.id); } catch {}
+                    try { const _tsVal = (typeof firebase !== 'undefined' && firebase.firestore?.FieldValue?.serverTimestamp) ? firebase.firestore.FieldValue.serverTimestamp() : Date.now(); await base.collection(colName).doc(rec.id).set({ ...rec, _by: this._deviceId, _ts: _tsVal }); this.countWrite(colName + ':pull-repush', 1); this._serverIds[colName].add(rec.id); } catch {}
                   }
                   if (toSync.length) this._saveServerIds(colName);
                 } else {
@@ -2433,8 +2518,16 @@ var Sync = {
         if (this.NO_SYNC.has(lsKey)) continue;
         docToLs[dn] = lsKey;
       }
+      const colToLs = {};
+      for (const [lsKey, cn] of Object.entries(this.COLLECTIONS || {})) {
+        colToLs[cn] = lsKey;
+      }
       let anyChange = false;
       affected.forEach(name => {
+        if (colToLs[name]) {
+          if (this._applyRemoteColDeletions(name, colToLs[name], delByName, doc.data().ts)) anyChange = true;
+          return;
+        }
         const lsKey = docToLs[name];
         if (!lsKey) return;
         try {
@@ -2547,16 +2640,31 @@ var Sync = {
 
     // Listen to collection keys
     for (const [lsKey, colName] of Object.entries(this.COLLECTIONS)) {
-      // ── Archive collections: apply the same ARCHIVE_MONTHS window used in _pullAll() ──
-      // Without this, the very first live snapshot delivers ALL historical records and
-      // overwrites localStorage — completely bypassing the date-filtered _pullAll().
-      // Both the pull query and the listener must use the same cutoff so they stay in sync.
+      // ── Delta-cursor listener for invoices/payments (cuts ~2,500 daily reads → ~1–10) ──
+      // _pullAll() already holds the 6-month baseline in localStorage (via delta pull +
+      // 7-day full backstop). Subscribing onSnapshot to the full 6-month window caused
+      // Firestore to re-bill all ~2,500 docs whenever the daily cutoff rolled at midnight
+      // or IndexedDB cache reset. Listening ONLY to `_ts > cursor - 1h` receives every
+      // real-time add/edit immediately while paying only for docs changed in the last hour.
+      // Cross-device deletes propagate via data/_deletions (unsubDel above).
+      // Cold/empty fallback: if _dCursor is missing or local cache is empty (e.g. first
+      // launch while offline), fall back to the 6-month createdAt window so the device
+      // self-populates once online.
+      const _delta     = this._loadDeltaState();
+      const _dCursor   = (_delta[colName] && _delta[colName].cursor) || 0;
+      const _dFull     = (_delta[colName] && _delta[colName].full)   || 0;
+      let _localCount  = 0;
+      try { const _la = JSON.parse(this._localRead(lsKey) || '[]'); _localCount = Array.isArray(_la) ? _la.length : 0; } catch {}
+      const _useDeltaListener = (colName === 'invoices' || colName === 'payments') && _dCursor > 0 && _localCount > 0;
+      const _LISTENER_SKEW    = 60 * 60 * 1000;   // 1h overlap for PC clock skew & pull→listener race
       const listenerCutoffISO = (colName === 'invoices' || colName === 'payments')
         ? this._archiveCutoffISO()
         : null;
-      const colRef = listenerCutoffISO
-        ? base.collection(colName).where('createdAt', '>=', listenerCutoffISO)
-        : base.collection(colName);
+      const colRef = _useDeltaListener
+        ? base.collection(colName).where('_ts', '>', this._toFsTimestamp(Math.max(0, _dCursor - _LISTENER_SKEW)))
+        : (listenerCutoffISO
+            ? base.collection(colName).where('createdAt', '>=', listenerCutoffISO)
+            : base.collection(colName));
       const unsub = colRef
         .onSnapshot(
           { includeMetadataChanges: true },   // fires on fromCache transitions too
@@ -2600,10 +2708,21 @@ var Sync = {
           // queues a snapshot before our write but delivers it after the window
           // expires — this would restore a just-cancelled/deleted record.
           const docChanges = snap.docChanges();
-          if (!snap.metadata.fromCache && docChanges.length > 0) {
-            this.countRead(colName + ':snapshot', docChanges.length);
+          if (!snap.metadata.fromCache) {
+            if (docChanges.length > 0) {
+              this.countRead(colName + ':snapshot', docChanges.length);
+            } else if (_useDeltaListener && snap.empty && !this._listenerSeeded[colName]) {
+              // Empty initial delta snapshot from server — 1 minimum query read, nothing to merge.
+              this.countRead(colName + ':snapshot', 1);
+              this._listenerSeeded[colName] = true;
+              return;
+            }
           }
-          if (docChanges.length > 0 && docChanges.every(c => c.doc.data()?._by === this._deviceId)) return;
+          if (_useDeltaListener && snap.empty && docChanges.length === 0) return;
+          if (docChanges.length > 0 && docChanges.every(c => c.doc.data()?._by === this._deviceId)) {
+            if (!snap.metadata.fromCache && !this._listenerSeeded[colName]) this._listenerSeeded[colName] = true;
+            return;
+          }
           // EXPLICIT removals: ids Firestore reports as type:"removed" were deleted
           // on the server. Remove them locally unconditionally — this is a reliable
           // signal (unlike the pullIds inference below, which fails to recognise a
@@ -2717,6 +2836,19 @@ var Sync = {
             _lfp.set(r.id, JSON.stringify(rc));
           }
           for (const rid of removedIds) _lfp.delete(rid);
+          if (_useDeltaListener && !snap.metadata.fromCache && snap.docs.length > 0) {
+            if (!this._serverIds[colName]) this._serverIds[colName] = this._loadSavedServerIds(colName);
+            let maxTs = 0;
+            for (const d of snap.docs) {
+              this._serverIds[colName].add(d.id);
+              const dt = typeof this._toMs === 'function' ? this._toMs(d.data()?._ts) : 0;
+              if (dt > maxTs) maxTs = dt;
+            }
+            this._saveServerIds(colName);
+            if (maxTs > _dCursor) {
+              this._saveDeltaState(colName, { full: _dFull, cursor: maxTs });
+            }
+          }
           this._lsWrite(lsKey, finalArr);
           if ((typeof DB !== 'undefined')) DB.invalidate(lsKey);
           // Suppress the toast on the very first server snapshot after the listener
@@ -3357,8 +3489,22 @@ var Sync = {
   // reuse), forcing a full re-read of the entire ~6-month window from the server
   // EVERY navigation — not just once per session. A handful of page loads while
   // recording a few payments could exhaust the whole daily read quota this way.
+  // Convert epoch ms to a Firestore Timestamp (or Date fallback in test mocks) so
+  // range queries on `_ts` match documents written with FieldValue.serverTimestamp().
+  _toFsTimestamp(ms) {
+    const safeMs = Math.max(0, Number(ms) || 0);
+    try {
+      if (typeof firebase !== 'undefined' && firebase.firestore &&
+          firebase.firestore.Timestamp && typeof firebase.firestore.Timestamp.fromMillis === 'function') {
+        return firebase.firestore.Timestamp.fromMillis(safeMs);
+      }
+    } catch {}
+    return new Date(safeMs);
+  },
+
   _archiveCutoffISO() {
     const d = new Date(Date.now() - this.ARCHIVE_MONTHS * 30.44 * 24 * 3600 * 1000);
+    d.setUTCDate(1);
     d.setUTCHours(0, 0, 0, 0);
     return d.toISOString();
   },
